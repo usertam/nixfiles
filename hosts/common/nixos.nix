@@ -238,11 +238,24 @@
       });
 
       kernelPackages = (pkgs.linuxPackagesFor kernel).extend (self: super: {
-        # virtualbox modules don't pass kernelModuleMakeFlags, so kbuild
-        # defaults to `gcc`. Hand it the kernel's own toolchain.
-        virtualbox = super.virtualbox.overrideAttrs (prev: {
-          makeFlags = self.kernelModuleMakeFlags ++ prev.makeFlags;
-        });
+        virtualbox =
+          let
+            # virtualbox modules don't pass kernelModuleMakeFlags, so kbuild
+            # defaults to `gcc`. Hand it the kernel's own toolchain.
+            drv = super.virtualbox.overrideAttrs (prev: {
+              makeFlags = self.kernelModuleMakeFlags ++ prev.makeFlags;
+            });
+          in
+          # The virtualbox module still overrides the `virtualbox` argument that
+          # nixpkgs renamed to `virtualboxHardened`; see NixOS/nixpkgs#593243.
+          drv // {
+            override = args: drv.override (
+              if args ? virtualbox && !(lib.functionArgs drv.override ? virtualbox) then
+                { virtualboxHardened = args.virtualbox; }
+              else
+                args
+            );
+          };
       });
     in
     lib.mkDefault kernelPackages;
