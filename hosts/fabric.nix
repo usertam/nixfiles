@@ -332,6 +332,8 @@
     # Health check: ping the WAN gateway (whatever DHCP gave us) via wan0.
     # Detects gateway reachability failures while wan0 link stays up;
     # carrier loss is handled instantly by track_interface below.
+    # The ping is bound to wan0 and passes whatever the policy rules say, so
+    # also check that unmarked traffic would actually be routed out wan0.
     vrrpScripts.check_wan = {
       script = lib.getExe (pkgs.writeShellApplication {
         name = "check-wan";
@@ -339,6 +341,7 @@
         text = ''
           gw=$(ip -4 route show default dev wan0 | awk '{print $3; exit}')
           [ -n "$gw" ] || exit 1
+          [[ $(ip -4 route get 1.1.1.1) == *" dev wan0 "* ]] || exit 1
           ping -I wan0 -n -q -c 2 -W 1 "$gw" &>/dev/null
         '';
       });
@@ -374,6 +377,8 @@
       };
     };
 
+    # track_interface takes one interface per line; a second word on the
+    # line is parsed as an option of the first.
     extraConfig = ''
       global_defs {
         enable_script_security
@@ -381,7 +386,10 @@
       }
       vrrp_sync_group ROUTER {
         group { lan0 vnet0 }
-        track_interface { lan0 wan0 }
+        track_interface {
+          lan0
+          wan0
+        }
         track_script { check_wan }
         notify_master "${pkgs.systemd}/bin/systemctl restart kea-dhcp4-server miniupnpd"
         notify_backup "${pkgs.systemd}/bin/systemctl stop miniupnpd"
