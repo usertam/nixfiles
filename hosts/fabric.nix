@@ -194,6 +194,11 @@
         ct state established flow add @forward_offload
         ct state { established, related } accept
 
+        # Mid-stream TCP with no conntrack entry, a flow established through
+        # the other router before a failover. It cannot survive the change of
+        # masquerade address; reset the client instead of picking it up.
+        iifname $LAN oifname $WAN ct state new tcp flags & (fin | syn | rst | ack) != syn reject with tcp reset
+
         iifname $LAN oifname $WAN accept
 
         # HE 6in4. Kept out of $WAN so it stays out of the flowtable;
