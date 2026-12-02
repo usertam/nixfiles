@@ -6,6 +6,7 @@
     "${modulesPath}/virtualisation/disk-image.nix"
     ./common/nixos.nix
     ../services/monitoring.nix
+    ../services/wg-quick.nix
   ];
 
   # Host identity.
