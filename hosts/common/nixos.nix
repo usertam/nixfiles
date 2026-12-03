@@ -285,5 +285,5 @@
     { "/boot".options = lib.mkDefault [ "fmask=0077" "dmask=0077" ]; };
 
   # Database compatibility defaults.
-  system.stateVersion = (lib.mkOverride 900) "26.05";
+  system.stateVersion = "26.11";
 }
