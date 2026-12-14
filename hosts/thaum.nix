@@ -103,6 +103,13 @@
   # Enable Grafana, using VictoriaMetrics as default backend.
   services.grafana = {
     enable = true;
+    package = pkgs.grafana.overrideAttrs (prev: {
+      postPatch = (prev.postPatch or "") + ''
+        # Disable upsell cards.
+        substituteInPlace public/app/features/admin/EnterpriseAuthFeaturesCard.tsx \
+          --replace-fail 'return true;' 'return false;'
+      '';
+    });
     settings = {
       server = {
         protocol = "socket";
