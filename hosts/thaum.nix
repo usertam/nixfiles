@@ -72,6 +72,7 @@
     defaults.email = "infra@usertam.dev";
   };
 
+  # Enable VictoriaMetrics.
   services.victoriametrics = {
     enable = true;
     listenAddress = "unix:/run/victoriametrics/vm.sock";
@@ -90,5 +91,61 @@
     enableACME = true;
     forceSSL = true;
     locations."/".proxyPass = "http://unix:/run/victoriametrics/vm.sock";
+  };
+
+  # Enable Grafana, using VictoriaMetrics as default backend.
+  services.grafana = {
+    enable = true;
+    settings = {
+      analytics.reporting_enabled = false;
+      server = {
+        protocol = "socket";
+        socket = "/run/grafana/grafana.sock";
+        socket_gid = config.users.groups.nginx.gid;
+        socket_mode = "0660";
+        domain = "grafana.usertam.dev";
+        root_url = "https://grafana.usertam.dev/";
+      };
+      security = {
+        admin_password = "$__file{${config.services.grafana.dataDir}/admin-password}";
+        secret_key = "$__file{${config.services.grafana.dataDir}/secret-key}";
+      };
+    };
+    provision = {
+      enable = true;
+      datasources.settings.datasources = [
+        {
+          name = "VictoriaMetrics";
+          uid = "victoriametrics";
+          type = "prometheus";
+          access = "proxy";
+          url = "https://metrics.usertam.dev";
+          isDefault = true;
+        }
+      ];
+    };
+  };
+
+  users.users.grafana.extraGroups = [ config.services.nginx.group ];
+
+  systemd.services.grafana.preStart = ''
+    umask 077
+
+    if [ ! -s ${config.services.grafana.dataDir}/admin-password ]; then
+      ${pkgs.openssl}/bin/openssl rand -hex 32 > ${config.services.grafana.dataDir}/admin-password
+    fi
+
+    if [ ! -s ${config.services.grafana.dataDir}/secret-key ]; then
+      ${pkgs.openssl}/bin/openssl rand -hex 32 > ${config.services.grafana.dataDir}/secret-key
+    fi
+  '';
+
+  services.nginx.virtualHosts."grafana.usertam.dev" = {
+    enableACME = true;
+    forceSSL = true;
+    locations."/" = {
+      proxyPass = "http://unix:${config.services.grafana.settings.server.socket}";
+      proxyWebsockets = true;
+    };
   };
 }
