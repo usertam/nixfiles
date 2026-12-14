@@ -66,9 +66,29 @@
     ];
   };
 
-  # Web services behind nginx, namely niks3.
+  # Enable certs with ACME for services behind nginx.
   security.acme = {
     acceptTerms = true;
     defaults.email = "infra@usertam.dev";
+  };
+
+  services.victoriametrics = {
+    enable = true;
+    listenAddress = "unix:/run/victoriametrics/vm.sock";
+  };
+
+  systemd.services.victoriametrics = {
+    serviceConfig = {
+      Group = config.services.nginx.group;
+      RuntimeDirectoryMode = lib.mkForce "0750";
+      UMask = "0007";
+    };
+    postStart = lib.mkForce "";
+  };
+
+  services.nginx.virtualHosts."metrics.usertam.dev" = {
+    enableACME = true;
+    forceSSL = true;
+    locations."/".proxyPass = "http://unix:/run/victoriametrics/vm.sock";
   };
 }
