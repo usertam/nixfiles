@@ -72,6 +72,13 @@
     defaults.email = "infra@usertam.dev";
   };
 
+  # Configure global nginx settings.
+  services.nginx = {
+    recommendedOptimisation = true;
+    recommendedTlsSettings = true;
+    recommendedProxySettings = true;
+  };
+
   # Enable VictoriaMetrics.
   services.victoriametrics = {
     enable = true;
