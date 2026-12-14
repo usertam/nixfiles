@@ -104,7 +104,6 @@
   services.grafana = {
     enable = true;
     settings = {
-      analytics.reporting_enabled = false;
       server = {
         protocol = "socket";
         socket = "/run/grafana/grafana.sock";
@@ -117,6 +116,8 @@
         admin_password = "$__file{${config.services.grafana.dataDir}/admin-password}";
         secret_key = "$__file{${config.services.grafana.dataDir}/secret-key}";
       };
+      analytics.reporting_enabled = false;
+      feature_toggles."grafana.visualDesignRefresh" = true;
     };
     provision = {
       enable = true;
