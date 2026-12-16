@@ -76,4 +76,8 @@ in
     wantedBy = [ "multi-user.target" ];
     pathConfig.PathExists = tokenFile;
   };
+
+  # Restart on a switch, after systemd picks up the new units. If merely
+  # stopped first, the old path unit starts the old service right back.
+  systemd.services.vmagent.stopIfChanged = false;
 }

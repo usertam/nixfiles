@@ -29,6 +29,9 @@
     );
     serviceConfig.LoadCredential = "mesh-psk:${meshPSKFile}";
     unitConfig.ConditionPathExists = meshPSKFile;
+    # Restart on a switch, after systemd picks up the new units. If merely
+    # stopped first, the old path unit starts the old service right back.
+    stopIfChanged = false;
   };
 
   systemd.paths.tailscale-derper = {
