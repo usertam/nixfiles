@@ -58,14 +58,12 @@
       set -eu
       umask 077
 
-      if [ ! -s /var/lib/niks3/api-token ]; then
-        LC_ALL=C tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 72 | fold -w8 | paste -sd- - > /var/lib/niks3/api-token
-        echo "generated /var/lib/niks3/api-token"
+      if [ ! -s ${config.services.niks3.apiTokenFile} ]; then
+        ${pkgs.openssl}/bin/openssl rand -hex 32 > ${config.services.niks3.apiTokenFile}
       fi
 
-      if [ ! -s /var/lib/niks3/nix-sign-key ]; then
-        nix key generate-secret --key-name cache.usertam.dev-1 > /var/lib/niks3/nix-sign-key
-        echo "generated /var/lib/niks3/nix-sign-key"
+      if [ ! -s ${builtins.head config.services.niks3.signKeyFiles} ]; then
+        nix key generate-secret --key-name cache.usertam.dev-1 > ${builtins.head config.services.niks3.signKeyFiles}
       fi
     '';
     unitConfig = {

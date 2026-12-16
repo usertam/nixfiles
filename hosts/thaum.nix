@@ -95,10 +95,12 @@
     postStart = lib.mkForce "";
   };
 
-  # Expose ingestion publicly, but keep query and admin APIs off the network.
+  # Expose ingestion, but keep query and admin APIs off the network.
   services.nginx.virtualHosts."metrics.usertam.dev" = {
     enableACME = true;
     forceSSL = true;
+    # Rejects requests lacking the bearer token.
+    extraConfig = "include /var/lib/nginx/metrics-auth.conf;";
     locations = {
       "= /api/v1/write".proxyPass = "http://unix:/run/victoriametrics/vm.sock";
       "= /api/v1/import".proxyPass = "http://unix:/run/victoriametrics/vm.sock";
@@ -106,6 +108,18 @@
       "/".return = 404;
     };
   };
+
+  # Provision the check for a bearer token on ingestion.
+  services.nginx.preStart = ''
+    if [ ! -s /var/lib/nginx/metrics-auth.conf ]; then
+      (
+        umask 077
+        printf 'if ($http_authorization != "Bearer %s") { return 401; }\n' \
+          $(${pkgs.openssl}/bin/openssl rand -hex 32) \
+            > /var/lib/nginx/metrics-auth.conf
+      )
+    fi
+  '';
 
   # Enable Grafana, using VictoriaMetrics as default backend.
   services.grafana = {
@@ -159,6 +173,7 @@
   users.users.grafana.extraGroups = [ config.services.nginx.group ];
 
   systemd.services.grafana.preStart = ''
+    set -eu
     umask 077
 
     if [ ! -s ${config.services.grafana.dataDir}/admin-password ]; then
