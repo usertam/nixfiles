@@ -9,6 +9,7 @@
     ../../services/openssh.nix
     ../../services/prometheus.nix
     ../../services/tailscale.nix
+    ../../services/vmagent-darwin.nix
   ];
 
   # Override darwin-rebuild in systemPackages.
