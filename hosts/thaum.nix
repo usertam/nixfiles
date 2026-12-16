@@ -4,7 +4,8 @@
   imports = [
     "${modulesPath}/profiles/qemu-guest.nix"
     ./common/nixos.nix
-    ../services/monitoring.nix
+    ../services/prometheus.nix
+    ../services/vmagent.nix
     ../services/incus.nix
     ../services/niks3.nix
   ];

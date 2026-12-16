@@ -4,7 +4,8 @@
   imports = [
     inputs.proxmox-nixos.nixosModules.proxmox-ve
     ./common/nixos.nix
-    ../services/monitoring.nix
+    ../services/prometheus.nix
+    ../services/vmagent.nix
     # TODO: ../services/lanzaboote.nix
   ];
 

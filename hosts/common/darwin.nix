@@ -7,6 +7,7 @@
     ../../programs/nix.nix
     ../../programs/shell.nix
     ../../services/openssh.nix
+    ../../services/prometheus.nix
     ../../services/tailscale.nix
   ];
 

@@ -1,14 +1,6 @@
 { config, ... }:
 
 {
-  services.prometheus.exporters.node = {
-    enable = true;
-    listenAddress = "127.0.0.1";
-    enabledCollectors = [
-      "systemd" "processes" "ethtool" "qdisc" "softirqs" "buddyinfo" "sysctl" "swap"
-    ];
-  };
-
   services.vmagent = {
     enable = true;
 
@@ -32,8 +24,13 @@
           job_name = "node";
           static_configs = [
             {
-              targets = [ "127.0.0.1:9100" ];
-              labels.instance = config.networking.hostName;
+              # Scraped through the socket; the target only names the URL.
+              targets = [ "node-exporter" ];
+              labels = {
+                instance = config.networking.hostName;
+                __unix_socket__ =
+                  config.systemd.sockets.prometheus-node-exporter.socketConfig.ListenStream;
+              };
             }
           ];
           metric_relabel_configs = [
@@ -43,12 +40,6 @@
               regex = "(go|promhttp)_.*";
               action = "drop";
             }
-            # Drop some systemd unit states to reduce series count.
-            {
-              source_labels = [ "__name__" "state" ];
-              regex = "node_systemd_unit_state;(activating|deactivating|inactive)";
-              action = "drop";
-            }
           ];
         }
       ];
@@ -56,12 +47,20 @@
 
     extraArgs = [
       # Module leaves vmagent's own HTTP listener on :8429 all-interfaces.
-      "-httpListenAddr=127.0.0.1:8429"
+      # Created under the default umask, so only root can connect.
+      "-httpListenAddr=unix:/run/vmagent/vmagent.sock"
 
       # Bound the per-endpoint disk spool (outage tolerance vs disk). At
       # one-node scale, 1GiB of compressed pending blocks is days of outage.
       "-remoteWrite.maxDiskUsagePerURL=1GiB"
     ];
+  };
+
+  systemd.services.vmagent.serviceConfig = {
+    # Holds the HTTP listener socket.
+    RuntimeDirectory = "vmagent";
+    # Grants access to the node exporter socket.
+    SupplementaryGroups = [ config.services.prometheus.exporters.node.group ];
   };
 
   # The token lives on tmpfs and is deployed out-of-band, so it may not

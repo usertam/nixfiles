@@ -5,7 +5,8 @@
     "${modulesPath}/profiles/qemu-guest.nix"
     "${modulesPath}/virtualisation/disk-image.nix"
     ./common/nixos.nix
-    ../services/monitoring.nix
+    ../services/prometheus.nix
+    ../services/vmagent.nix
   ];
 
   # Host identity.

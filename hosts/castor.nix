@@ -3,7 +3,8 @@
 {
   imports = [
     ./common/ec2.nix
-    ../services/monitoring.nix
+    ../services/prometheus.nix
+    ../services/vmagent.nix
     ../services/tailscale.nix
     ../services/tailscale-relay.nix
   ];
