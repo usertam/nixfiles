@@ -1,14 +1,13 @@
 { config, ... }:
 
+let
+  tokenFile = "/var/lib/vmagent/metrics-token";
+in
 {
   services.vmagent = {
     enable = true;
 
-    remoteWrite = {
-      url = "https://prometheus-prod-37-prod-ap-southeast-1.grafana.net/api/prom/push";
-      basicAuthUsername = "3380546";
-      basicAuthPasswordFile = "/var/lib/vmagent/grafana-prom-token";
-    };
+    remoteWrite.url = "https://metrics.usertam.dev/api/v1/write";
 
     prometheusConfig = {
       global = {
@@ -46,6 +45,9 @@
     };
 
     extraArgs = [
+      # The module has no option for bearer tokens.
+      "-remoteWrite.bearerTokenFile=\${CREDENTIALS_DIRECTORY}/metrics-token"
+
       # Module leaves vmagent's own HTTP listener on :8429 all-interfaces.
       # Created under the default umask, so only root can connect.
       "-httpListenAddr=unix:/run/vmagent/vmagent.sock"
@@ -57,6 +59,8 @@
   };
 
   systemd.services.vmagent.serviceConfig = {
+    # Hands the token to the dynamic user.
+    LoadCredential = [ "metrics-token:${tokenFile}" ];
     # Holds the HTTP listener socket.
     RuntimeDirectory = "vmagent";
     # Grants access to the node exporter socket.
@@ -66,12 +70,10 @@
   # The token lives on tmpfs and is deployed out-of-band, so it may not
   # exist at boot. Skip starting until it does, then let the path unit
   # start vmagent the moment the key lands.
-  systemd.services.vmagent.unitConfig.ConditionPathExists =
-    config.services.vmagent.remoteWrite.basicAuthPasswordFile;
+  systemd.services.vmagent.unitConfig.ConditionPathExists = tokenFile;
 
   systemd.paths.vmagent = {
     wantedBy = [ "multi-user.target" ];
-    pathConfig.PathExists =
-      config.services.vmagent.remoteWrite.basicAuthPasswordFile;
+    pathConfig.PathExists = tokenFile;
   };
 }
