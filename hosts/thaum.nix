@@ -95,10 +95,16 @@
     postStart = lib.mkForce "";
   };
 
+  # Expose ingestion publicly, but keep query and admin APIs off the network.
   services.nginx.virtualHosts."metrics.usertam.dev" = {
     enableACME = true;
     forceSSL = true;
-    locations."/".proxyPass = "http://unix:/run/victoriametrics/vm.sock";
+    locations = {
+      "= /api/v1/write".proxyPass = "http://unix:/run/victoriametrics/vm.sock";
+      "= /api/v1/import".proxyPass = "http://unix:/run/victoriametrics/vm.sock";
+      "^~ /api/v1/import/".proxyPass = "http://unix:/run/victoriametrics/vm.sock";
+      "/".return = 404;
+    };
   };
 
   # Enable Grafana, using VictoriaMetrics as default backend.
@@ -126,16 +132,24 @@
       };
       analytics.reporting_enabled = false;
       feature_toggles."grafana.visualDesignRefresh" = true;
+      # The datasource plugin is patched, so it has no valid signature.
+      plugins.allow_loading_unsigned_plugins = "victoriametrics-metrics-datasource";
     };
+    declarativePlugins = [
+      (pkgs.callPackage ../services/pkgs/victoriametrics-metrics-datasource/package.nix { })
+    ];
     provision = {
       enable = true;
       datasources.settings.datasources = [
         {
           name = "VictoriaMetrics";
           uid = "victoriametrics";
-          type = "prometheus";
+          type = "victoriametrics-metrics-datasource";
           access = "proxy";
-          url = "https://metrics.usertam.dev";
+          # Queries go over the socket; the URL only names the Host, and
+          # fails to resolve should the socket setting ever be ignored.
+          url = "http://victoriametrics.invalid";
+          jsonData.unixSocket = "/run/victoriametrics/vm.sock";
           isDefault = true;
         }
       ];

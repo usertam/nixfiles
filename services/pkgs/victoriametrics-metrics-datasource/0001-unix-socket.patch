@@ -1,0 +1,201 @@
+diff --git a/pkg/plugin/datasource.go b/pkg/plugin/datasource.go
+index 71d1f24..03e60c9 100644
+--- a/pkg/plugin/datasource.go
++++ b/pkg/plugin/datasource.go
+@@ -76,6 +76,10 @@ func newDatasourceInstance(ctx context.Context, settings backend.DataSourceInsta
+ 		return nil, err
+ 	}
+ 	opts.ForwardHTTPHeaders = true
++	if err := configureUnixSocket(settings, &opts); err != nil {
++		logger.Error("Error configuring unix socket", "error", err)
++		return nil, err
++	}
+
+ 	cl, err := httpclient.New(opts)
+ 	if err != nil {
+diff --git a/pkg/plugin/unixsocket.go b/pkg/plugin/unixsocket.go
+new file mode 100644
+index 0000000..f714f3f
+--- /dev/null
++++ b/pkg/plugin/unixsocket.go
+@@ -0,0 +1,46 @@
++package plugin
++
++import (
++	"context"
++	"encoding/json"
++	"fmt"
++	"net"
++	"net/http"
++
++	"github.com/grafana/grafana-plugin-sdk-go/backend"
++	"github.com/grafana/grafana-plugin-sdk-go/backend/httpclient"
++)
++
++// configureUnixSocket makes the datasource dial a Unix domain socket when
++// jsonData.unixSocket is set. The datasource URL is still used for the
++// request path and the Host header, but its host and port are never dialed.
++func configureUnixSocket(settings backend.DataSourceInstanceSettings, opts *httpclient.Options) error {
++	var jsonData struct {
++		UnixSocket string `json:"unixSocket"`
++	}
++	if len(settings.JSONData) > 0 {
++		if err := json.Unmarshal(settings.JSONData, &jsonData); err != nil {
++			return fmt.Errorf("failed to parse datasource settings: %w", err)
++		}
++	}
++	if jsonData.UnixSocket == "" {
++		return nil
++	}
++
++	path := jsonData.UnixSocket
++	prev := opts.ConfigureTransport
++	opts.ConfigureTransport = func(o httpclient.Options, t *http.Transport) {
++		if prev != nil {
++			prev(o, t)
++		}
++		dialer := &net.Dialer{}
++		if o.Timeouts != nil {
++			dialer.Timeout = o.Timeouts.DialTimeout
++		}
++		t.Proxy = nil
++		t.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
++			return dialer.DialContext(ctx, "unix", path)
++		}
++	}
++	return nil
++}
+diff --git a/pkg/plugin/unixsocket_test.go b/pkg/plugin/unixsocket_test.go
+new file mode 100644
+index 0000000..42ba304
+--- /dev/null
++++ b/pkg/plugin/unixsocket_test.go
+@@ -0,0 +1,128 @@
++package plugin
++
++import (
++	"context"
++	"net"
++	"net/http"
++	"net/http/httptest"
++	"os"
++	"path/filepath"
++	"sync"
++	"testing"
++
++	"github.com/grafana/grafana-plugin-sdk-go/backend"
++)
++
++func TestUnixSocketDatasource(t *testing.T) {
++	// A proxy that nothing listens on: requests must not be routed through it.
++	t.Setenv("HTTP_PROXY", "http://127.0.0.1:1")
++	t.Setenv("http_proxy", "http://127.0.0.1:1")
++
++	// Not t.TempDir(): its path can exceed the length limit for socket addresses.
++	dir, err := os.MkdirTemp("", "uds")
++	if err != nil {
++		t.Fatalf("cannot create temp dir: %s", err)
++	}
++	defer func() { _ = os.RemoveAll(dir) }()
++	sock := filepath.Join(dir, "victoriametrics.sock")
++	ln, err := net.Listen("unix", sock)
++	if err != nil {
++		t.Fatalf("cannot listen on unix socket: %s", err)
++	}
++
++	var mu sync.Mutex
++	var hosts, paths []string
++	mux := http.NewServeMux()
++	record := func(r *http.Request) {
++		mu.Lock()
++		defer mu.Unlock()
++		hosts = append(hosts, r.Host)
++		paths = append(paths, r.URL.Path)
++	}
++	mux.HandleFunc("/api/v1/query", func(w http.ResponseWriter, r *http.Request) {
++		record(r)
++		_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[{"metric":{"__name__":"up"},"value":[1670324477.542,"1"]}]}}`))
++	})
++	mux.HandleFunc("/api/v1/labels", func(w http.ResponseWriter, r *http.Request) {
++		record(r)
++		w.Header().Set("Content-Type", "application/json")
++		_, _ = w.Write([]byte(`{"status":"success","data":["__name__","job"]}`))
++	})
++	srv := &http.Server{Handler: mux}
++	go func() { _ = srv.Serve(ln) }()
++	defer func() { _ = srv.Close() }()
++
++	const dsURL = "http://victoriametrics.invalid"
++	ctx := context.Background()
++
++	// Control: without unixSocket the same URL is unreachable.
++	ctl := NewDatasource()
++	res, err := ctl.CheckHealth(ctx, &backend.CheckHealthRequest{PluginContext: backend.PluginContext{
++		DataSourceInstanceSettings: &backend.DataSourceInstanceSettings{
++			UID:      "ctl",
++			URL:      dsURL,
++			JSONData: []byte(`{"httpMethod":"POST"}`),
++		},
++	}})
++	if err != nil {
++		t.Fatalf("unexpected error: %s", err)
++	}
++	if res.Status != backend.HealthStatusError {
++		t.Fatalf("control: expected health error without unixSocket; got %v %q", res.Status, res.Message)
++	}
++
++	ds := NewDatasource()
++	pluginCtx := backend.PluginContext{
++		DataSourceInstanceSettings: &backend.DataSourceInstanceSettings{
++			UID:      "uds",
++			URL:      dsURL,
++			JSONData: []byte(`{"httpMethod":"POST","unixSocket":"` + sock + `"}`),
++		},
++	}
++
++	// Health check.
++	res, err = ds.CheckHealth(ctx, &backend.CheckHealthRequest{PluginContext: pluginCtx})
++	if err != nil {
++		t.Fatalf("unexpected error: %s", err)
++	}
++	if res.Status != backend.HealthStatusOk {
++		t.Fatalf("expected health ok; got %v %q", res.Status, res.Message)
++	}
++
++	// Data query.
++	rsp, err := ds.QueryData(ctx, &backend.QueryDataRequest{
++		PluginContext: pluginCtx,
++		Queries: []backend.DataQuery{{
++			RefID:     "A",
++			QueryType: instantQueryPath,
++			JSON:      []byte(`{"refId":"A","instant":true,"range":false,"interval":"10s","intervalMs":10000,"expr":"up","legendFormat":"__auto"}`),
++		}},
++	})
++	if err != nil {
++		t.Fatalf("unexpected error: %s", err)
++	}
++	if r := rsp.Responses["A"]; r.Error != nil || len(r.Frames) != 1 {
++		t.Fatalf("expected 1 frame and no error; got %d frames, err %v", len(r.Frames), r.Error)
++	}
++
++	// Resource handler (label names, as the query editor requests them).
++	req := httptest.NewRequest(http.MethodGet, "/api/v1/labels", nil)
++	req = req.WithContext(backend.WithPluginContext(ctx, pluginCtx))
++	rr := httptest.NewRecorder()
++	ds.VMAPIQuery(rr, req)
++	if rr.Code != http.StatusOK {
++		t.Fatalf("expected status 200 from resource handler; got %d: %s", rr.Code, rr.Body.String())
++	}
++
++	mu.Lock()
++	defer mu.Unlock()
++	if len(hosts) != 3 {
++		t.Fatalf("expected 3 requests on the unix socket; got %d (%v)", len(hosts), paths)
++	}
++	for _, h := range hosts {
++		if h != "victoriametrics.invalid" {
++			t.Fatalf("unexpected Host header %q", h)
++		}
++	}
++	t.Logf("requests served over %s: %v", sock, paths)
++}
