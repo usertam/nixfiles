@@ -1,0 +1,136 @@
+diff --git a/cmd/mcp-grafana/main.go b/cmd/mcp-grafana/main.go
+index 43f47ac..5042732 100644
+--- a/cmd/mcp-grafana/main.go
++++ b/cmd/mcp-grafana/main.go
+@@ -873,6 +873,10 @@ func checkCallerAuthPolicy(transport, address string, tokens []string, logger *s
+ 		logger.Info("Caller authentication enabled: requests must present a valid bearer token", "transport", transport)
+ 		return
+ 	}
++	if path, ok := unixSocketPath(address); ok {
++		logger.Warn("No caller authentication configured. The server listens on a Unix domain socket, so only local processes that its permissions admit can reach it. Set --server-auth-token (or "+serverAuthTokenEnvVar+") to require authentication from them as well.", "socket", path)
++		return
++	}
+ 	if mcpgrafana.IsLoopbackOnlyBind(address) {
+ 		logger.Warn("No caller authentication configured. The server is bound to a loopback address, so only local processes can reach it. Set --server-auth-token (or "+serverAuthTokenEnvVar+") to require authentication for non-local callers.", "address", address)
+ 		return
+@@ -1082,6 +1086,9 @@ func runHTTPServer(
+ }
+ 
+ func listenHTTP(address string) (net.Listener, error) {
++	if path, ok := unixSocketPath(address); ok {
++		return listenUnix(path)
++	}
+ 	listener, err := net.Listen("tcp", address)
+ 	if err != nil {
+ 		return nil, fmt.Errorf("listen on %q: %w", address, err)
+diff --git a/cmd/mcp-grafana/unix_listener.go b/cmd/mcp-grafana/unix_listener.go
+new file mode 100644
+index 0000000..c224e31
+--- /dev/null
++++ b/cmd/mcp-grafana/unix_listener.go
+@@ -0,0 +1,25 @@
++package main
++
++import (
++	"fmt"
++	"net"
++	"strings"
++)
++
++// unixSocketPath returns the path of an --address that names a Unix domain
++// socket to listen on, such as unix:/run/mcp-grafana/mcp-grafana.sock,
++// instead of a host and port.
++func unixSocketPath(address string) (string, bool) {
++	return strings.CutPrefix(address, "unix:")
++}
++
++// listenUnix listens on the Unix domain socket at path. The socket is created
++// under the process umask, which decides who can connect, and is removed
++// again when the listener is closed.
++func listenUnix(path string) (net.Listener, error) {
++	listener, err := net.Listen("unix", path)
++	if err != nil {
++		return nil, fmt.Errorf("listen on unix socket %q: %w", path, err)
++	}
++	return listener, nil
++}
+diff --git a/cmd/mcp-grafana/unix_listener_test.go b/cmd/mcp-grafana/unix_listener_test.go
+new file mode 100644
+index 0000000..40f6586
+--- /dev/null
++++ b/cmd/mcp-grafana/unix_listener_test.go
+@@ -0,0 +1,74 @@
++package main
++
++import (
++	"bytes"
++	"context"
++	"io"
++	"log/slog"
++	"net"
++	"net/http"
++	"os"
++	"path/filepath"
++	"strings"
++	"testing"
++)
++
++func TestListenHTTP_UnixSocket(t *testing.T) {
++	// Not t.TempDir(): its path can exceed the length limit for socket addresses.
++	dir, err := os.MkdirTemp("", "uds")
++	if err != nil {
++		t.Fatalf("cannot create temp dir: %s", err)
++	}
++	defer func() { _ = os.RemoveAll(dir) }()
++	sock := filepath.Join(dir, "mcp-grafana.sock")
++
++	ln, err := listenHTTP("unix:" + sock)
++	if err != nil {
++		t.Fatalf("unexpected error: %s", err)
++	}
++	if ln.Addr().Network() != "unix" || ln.Addr().String() != sock {
++		t.Fatalf("expected a listener on %s; got %s %s", sock, ln.Addr().Network(), ln.Addr())
++	}
++
++	// A socket that is in the way is an error, not something to replace.
++	if second, err := listenHTTP("unix:" + sock); err == nil {
++		_ = second.Close()
++		t.Fatalf("expected an error listening on a socket that exists")
++	}
++
++	srv := &http.Server{Handler: http.HandlerFunc(handleHealthz)}
++	go func() { _ = srv.Serve(ln) }()
++	defer func() { _ = srv.Close() }()
++
++	tr := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
++		return (&net.Dialer{}).DialContext(ctx, "unix", sock)
++	}}
++	defer tr.CloseIdleConnections()
++	resp, err := (&http.Client{Transport: tr}).Get("http://mcp.invalid/healthz")
++	if err != nil {
++		t.Fatalf("unexpected error: %s", err)
++	}
++	defer func() { _ = resp.Body.Close() }()
++	if body, _ := io.ReadAll(resp.Body); resp.StatusCode != http.StatusOK || string(body) != "ok" {
++		t.Fatalf("expected 200 ok over the socket; got %d %q", resp.StatusCode, body)
++	}
++
++	// Closing the server closes the listener, which removes the socket.
++	_ = srv.Close()
++	if _, err := os.Lstat(sock); !os.IsNotExist(err) {
++		t.Fatalf("expected the socket to be removed on close; got %v", err)
++	}
++}
++
++func TestCheckCallerAuthPolicy_UnixSocket(t *testing.T) {
++	var buf bytes.Buffer
++	logger := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo}))
++	checkCallerAuthPolicy("streamable-http", "unix:/run/mcp-grafana/mcp-grafana.sock", nil, logger)
++	out := buf.String()
++	if !strings.Contains(out, `"level":"WARN"`) || !strings.Contains(out, "listens on a Unix domain socket") {
++		t.Fatalf("expected a warning about the socket; got %s", out)
++	}
++	if strings.Contains(out, "SECURITY") {
++		t.Fatalf("a Unix domain socket is not a public bind; got %s", out)
++	}
++}

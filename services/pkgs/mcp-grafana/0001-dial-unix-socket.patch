@@ -1,0 +1,220 @@
+diff --git a/cmd/mcp-grafana/main.go b/cmd/mcp-grafana/main.go
+index 2a3c538..43f47ac 100644
+--- a/cmd/mcp-grafana/main.go
++++ b/cmd/mcp-grafana/main.go
+@@ -1831,6 +1831,17 @@ func main() {
+ 		}
+ 	}
+ 
++	if socket := os.Getenv(grafanaUnixSocketEnvVar); socket != "" {
++		// The default transport serves every client that does not bring its
++		// own. The Grafana API client would, so it is handed this one instead.
++		t := http.DefaultTransport.(*http.Transport)
++		if err := dialGrafanaUnixSocket(t, os.Getenv("GRAFANA_URL"), socket); err != nil {
++			fmt.Fprintln(os.Stderr, err)
++			os.Exit(2)
++		}
++		grafanaConfig.BaseTransport = t
++	}
++
+ 	promEnforcedMatchers, err := tools.ParseEnforcedMatchers(gc.prometheusEnforcedMatchers)
+ 	if err != nil {
+ 		fmt.Fprintf(os.Stderr, "invalid --prometheus-enforced-matchers: %v\n", err)
+diff --git a/cmd/mcp-grafana/unix_socket.go b/cmd/mcp-grafana/unix_socket.go
+new file mode 100644
+index 0000000..c1071a4
+--- /dev/null
++++ b/cmd/mcp-grafana/unix_socket.go
+@@ -0,0 +1,68 @@
++package main
++
++import (
++	"context"
++	"fmt"
++	"net"
++	"net/http"
++	"net/url"
++	"strings"
++)
++
++// grafanaUnixSocketEnvVar names a Unix domain socket to dial in place of the
++// host and port of GRAFANA_URL. The URL is still used for the request paths
++// and the Host header, but its host and port are never resolved or dialed.
++const grafanaUnixSocketEnvVar = "GRAFANA_UNIX_SOCKET"
++
++// dialGrafanaUnixSocket makes t reach the Grafana at grafanaURL through the
++// Unix domain socket at path, bypassing any proxy. Every other address, such
++// as the plugin catalog on grafana.com, is dialed as before.
++func dialGrafanaUnixSocket(t *http.Transport, grafanaURL, path string) error {
++	u, err := url.Parse(strings.TrimSpace(grafanaURL))
++	if err != nil {
++		return fmt.Errorf("%s needs a valid GRAFANA_URL: %w", grafanaUnixSocketEnvVar, err)
++	}
++	grafana := dialAddress(u)
++	if grafana == "" {
++		return fmt.Errorf("%s needs GRAFANA_URL to be an http:// or https:// URL with a host", grafanaUnixSocketEnvVar)
++	}
++
++	if proxy := t.Proxy; proxy != nil {
++		t.Proxy = func(r *http.Request) (*url.URL, error) {
++			if strings.EqualFold(dialAddress(r.URL), grafana) {
++				return nil, nil
++			}
++			return proxy(r)
++		}
++	}
++
++	dial := t.DialContext
++	if dial == nil {
++		dial = (&net.Dialer{}).DialContext
++	}
++	t.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
++		if strings.EqualFold(address, grafana) {
++			return (&net.Dialer{}).DialContext(ctx, "unix", path)
++		}
++		return dial(ctx, network, address)
++	}
++	return nil
++}
++
++// dialAddress returns the host:port an http.Transport dials for u, or "" if u
++// is not an HTTP(S) URL with a host.
++func dialAddress(u *url.URL) string {
++	port := u.Port()
++	if port == "" {
++		switch u.Scheme {
++		case "http":
++			port = "80"
++		case "https":
++			port = "443"
++		}
++	}
++	if u.Hostname() == "" || port == "" || (u.Scheme != "http" && u.Scheme != "https") {
++		return ""
++	}
++	return net.JoinHostPort(u.Hostname(), port)
++}
+diff --git a/cmd/mcp-grafana/unix_socket_test.go b/cmd/mcp-grafana/unix_socket_test.go
+new file mode 100644
+index 0000000..e801990
+--- /dev/null
++++ b/cmd/mcp-grafana/unix_socket_test.go
+@@ -0,0 +1,118 @@
++package main
++
++import (
++	"io"
++	"net"
++	"net/http"
++	"net/http/httptest"
++	"net/url"
++	"os"
++	"path/filepath"
++	"sync"
++	"testing"
++)
++
++func TestDialGrafanaUnixSocket(t *testing.T) {
++	// Not t.TempDir(): its path can exceed the length limit for socket addresses.
++	dir, err := os.MkdirTemp("", "uds")
++	if err != nil {
++		t.Fatalf("cannot create temp dir: %s", err)
++	}
++	defer func() { _ = os.RemoveAll(dir) }()
++	sock := filepath.Join(dir, "grafana.sock")
++	ln, err := net.Listen("unix", sock)
++	if err != nil {
++		t.Fatalf("cannot listen on unix socket: %s", err)
++	}
++
++	var mu sync.Mutex
++	var hosts, proxied []string
++	grafana := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		mu.Lock()
++		defer mu.Unlock()
++		hosts = append(hosts, r.Host)
++		_, _ = w.Write([]byte("grafana"))
++	})}
++	go func() { _ = grafana.Serve(ln) }()
++	defer func() { _ = grafana.Close() }()
++
++	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
++		_, _ = w.Write([]byte("other"))
++	}))
++	defer other.Close()
++
++	// The proxy function only records what it is asked about.
++	tr := &http.Transport{Proxy: func(r *http.Request) (*url.URL, error) {
++		mu.Lock()
++		defer mu.Unlock()
++		proxied = append(proxied, r.URL.Host)
++		return nil, nil
++	}}
++	defer tr.CloseIdleConnections()
++	client := &http.Client{Transport: tr}
++	get := func(rawURL string) (string, error) {
++		resp, err := client.Get(rawURL)
++		if err != nil {
++			return "", err
++		}
++		defer func() { _ = resp.Body.Close() }()
++		body, err := io.ReadAll(resp.Body)
++		return string(body), err
++	}
++
++	// Control: without the socket, the URL is unreachable.
++	if body, err := get("http://grafana.invalid/api/health"); err == nil {
++		t.Fatalf("control: expected an error without the socket; got %q", body)
++	}
++	proxied = nil
++
++	if err := dialGrafanaUnixSocket(tr, "http://grafana.invalid/", sock); err != nil {
++		t.Fatalf("unexpected error: %s", err)
++	}
++
++	for _, rawURL := range []string{"http://grafana.invalid/api/health", "http://GRAFANA.invalid:80/api/user"} {
++		body, err := get(rawURL)
++		if err != nil {
++			t.Fatalf("%s: unexpected error: %s", rawURL, err)
++		}
++		if body != "grafana" {
++			t.Fatalf("%s: expected a response from the socket; got %q", rawURL, body)
++		}
++	}
++
++	// Another port of the same host is another address, and is not on the socket.
++	if body, err := get("http://grafana.invalid:3000/api/health"); err == nil {
++		t.Fatalf("expected an error for another port; got %q", body)
++	}
++
++	// Other addresses are dialed, and proxied, as before.
++	body, err := get(other.URL)
++	if err != nil {
++		t.Fatalf("unexpected error: %s", err)
++	}
++	if body != "other" {
++		t.Fatalf("expected a response from the other server; got %q", body)
++	}
++
++	mu.Lock()
++	defer mu.Unlock()
++	if len(hosts) != 2 || hosts[0] != "grafana.invalid" || hosts[1] != "GRAFANA.invalid:80" {
++		t.Fatalf("unexpected Host headers on the socket: %q", hosts)
++	}
++	otherURL, _ := url.Parse(other.URL)
++	if len(proxied) != 2 || proxied[0] != "grafana.invalid:3000" || proxied[1] != otherURL.Host {
++		t.Fatalf("unexpected requests offered to the proxy: %q", proxied)
++	}
++}
++
++func TestDialGrafanaUnixSocket_InvalidURL(t *testing.T) {
++	for _, rawURL := range []string{"", "grafana.invalid", "localhost:3000", "ftp://grafana.invalid", "http://", "http://[::1"} {
++		tr := &http.Transport{}
++		if err := dialGrafanaUnixSocket(tr, rawURL, "/run/grafana/grafana.sock"); err == nil {
++			t.Errorf("%q: expected an error", rawURL)
++		}
++		if tr.DialContext != nil {
++			t.Errorf("%q: transport was changed despite the error", rawURL)
++		}
++	}
++}

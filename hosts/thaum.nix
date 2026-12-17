@@ -73,11 +73,63 @@
     defaults.email = "infra@usertam.dev";
   };
 
-  # Configure global nginx settings.
+  # Configure nginx settings.
   services.nginx = {
     recommendedOptimisation = true;
     recommendedTlsSettings = true;
     recommendedProxySettings = true;
+
+    virtualHosts = {
+      # Refuse clients that name none of the virtual hosts. Their TLS
+      # handshake is rejected without a certificate, and plain HTTP closed
+      # without a reply.
+      "_" = {
+        default = true;
+        rejectSSL = true;
+        locations."/".return = 444;
+      };
+
+      # Expose ingestion, but keep query and admin APIs off the network.
+      "metrics.usertam.dev" = {
+        enableACME = true;
+        forceSSL = true;
+        # Rejects requests lacking the bearer token.
+        extraConfig = "include /var/lib/nginx/metrics-auth.conf;";
+        locations = {
+          "= /api/v1/write".proxyPass = "http://unix:/run/victoriametrics/vm.sock";
+          "= /api/v1/import".proxyPass = "http://unix:/run/victoriametrics/vm.sock";
+          "^~ /api/v1/import/".proxyPass = "http://unix:/run/victoriametrics/vm.sock";
+          "/".return = 404;
+        };
+      };
+
+      "grafana.usertam.dev" = {
+        enableACME = true;
+        forceSSL = true;
+        locations."/" = {
+          proxyPass = "http://unix:${config.services.grafana.settings.server.socket}";
+          proxyWebsockets = true;
+        };
+      };
+
+      "mcp.grafana.usertam.dev" = {
+        enableACME = true;
+        forceSSL = true;
+        locations."/".proxyPass = "http://unix:/run/mcp-grafana/mcp-grafana.sock";
+      };
+    };
+
+    # Provision the check for a bearer token on ingestion.
+    preStart = ''
+      if [ ! -s /var/lib/nginx/metrics-auth.conf ]; then
+        (
+          umask 077
+          printf 'if ($http_authorization != "Bearer %s") { return 401; }\n' \
+            $(${pkgs.openssl}/bin/openssl rand -hex 32) \
+              > /var/lib/nginx/metrics-auth.conf
+        )
+      fi
+    '';
   };
 
   # Enable VictoriaMetrics.
@@ -94,32 +146,6 @@
     };
     postStart = lib.mkForce "";
   };
-
-  # Expose ingestion, but keep query and admin APIs off the network.
-  services.nginx.virtualHosts."metrics.usertam.dev" = {
-    enableACME = true;
-    forceSSL = true;
-    # Rejects requests lacking the bearer token.
-    extraConfig = "include /var/lib/nginx/metrics-auth.conf;";
-    locations = {
-      "= /api/v1/write".proxyPass = "http://unix:/run/victoriametrics/vm.sock";
-      "= /api/v1/import".proxyPass = "http://unix:/run/victoriametrics/vm.sock";
-      "^~ /api/v1/import/".proxyPass = "http://unix:/run/victoriametrics/vm.sock";
-      "/".return = 404;
-    };
-  };
-
-  # Provision the check for a bearer token on ingestion.
-  services.nginx.preStart = ''
-    if [ ! -s /var/lib/nginx/metrics-auth.conf ]; then
-      (
-        umask 077
-        printf 'if ($http_authorization != "Bearer %s") { return 401; }\n' \
-          $(${pkgs.openssl}/bin/openssl rand -hex 32) \
-            > /var/lib/nginx/metrics-auth.conf
-      )
-    fi
-  '';
 
   # Enable Grafana, using VictoriaMetrics as default backend.
   services.grafana = {
@@ -185,12 +211,53 @@
     fi
   '';
 
-  services.nginx.virtualHosts."grafana.usertam.dev" = {
-    enableACME = true;
-    forceSSL = true;
-    locations."/" = {
-      proxyPass = "http://unix:${config.services.grafana.settings.server.socket}";
-      proxyWebsockets = true;
+  # Enable the Grafana MCP server. It holds no Grafana credentials; every
+  # request has to bring its own, and runs as that Grafana user.
+  systemd.services.mcp-grafana = {
+    description = "Grafana MCP server";
+    wantedBy = [ "multi-user.target" ];
+    environment = {
+      # Requests go over the socket; the URL only names the Host, and
+      # fails to resolve should the socket setting ever be ignored.
+      GRAFANA_URL = "http://grafana.invalid";
+      GRAFANA_UNIX_SOCKET = config.services.grafana.settings.server.socket;
+    };
+    serviceConfig = {
+      ExecStart = lib.concatStringsSep " " [
+        (lib.getExe (pkgs.callPackage ../services/pkgs/mcp-grafana/package.nix { }))
+        "--transport=streamable-http"
+        "--address=unix:/run/mcp-grafana/mcp-grafana.sock"
+        # Serve MCP at the root of the virtual host, the only Host accepted.
+        "--endpoint-path=/"
+        "--allowed-hosts=mcp.grafana.usertam.dev"
+        "--require-user-credentials"
+        "--usage-stats=disabled"
+      ];
+      Restart = "on-failure";
+      DynamicUser = true;
+      # Grants access to the Grafana socket, and nginx to this one.
+      Group = config.services.nginx.group;
+      RuntimeDirectory = "mcp-grafana";
+      RuntimeDirectoryMode = "0750";
+      UMask = "0007";
+      # Some tools reach grafana.com, so it keeps the network.
+      RestrictAddressFamilies = [ "AF_UNIX" "AF_INET" "AF_INET6" ];
+      CapabilityBoundingSet = "";
+      LockPersonality = true;
+      MemoryDenyWriteExecute = true;
+      PrivateDevices = true;
+      ProcSubset = "pid";
+      ProtectClock = true;
+      ProtectControlGroups = true;
+      ProtectHostname = true;
+      ProtectKernelLogs = true;
+      ProtectKernelModules = true;
+      ProtectKernelTunables = true;
+      ProtectProc = "invisible";
+      RestrictNamespaces = true;
+      RestrictRealtime = true;
+      SystemCallArchitectures = "native";
+      SystemCallFilter = [ "@system-service" "~@privileged" ];
     };
   };
 }
