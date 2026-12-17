@@ -31,6 +31,27 @@ let
             regex = "(go|promhttp)_.*";
             action = "drop";
           }
+          # Say what the temperature sensors sit on, in the hw.type terms
+          # of OpenTelemetry, so the dashboards need not know how each
+          # platform names its sensors.
+          {
+            source_labels = [ "__name__" "sensor" ];
+            regex = "node_thermal_temperature_celsius;.*tdie.*";
+            target_label = "hw_type";
+            replacement = "cpu";
+          }
+          {
+            source_labels = [ "__name__" "sensor" ];
+            regex = "node_thermal_temperature_celsius;gas gauge battery.*";
+            target_label = "hw_type";
+            replacement = "battery";
+          }
+          {
+            source_labels = [ "__name__" "sensor" ];
+            regex = "node_thermal_temperature_celsius;NAND.*";
+            target_label = "hw_type";
+            replacement = "physical_disk";
+          }
         ];
       }
     ];
