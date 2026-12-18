@@ -559,7 +559,7 @@
   systemd.timers.vpn-policy-routing = {
     wantedBy = [ "timers.target" ];
     timerConfig = {
-      OnBootSec = "1min";
+      OnBootSec = "0";
       OnUnitActiveSec = "5min";
     };
   };
