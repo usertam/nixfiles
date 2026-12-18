@@ -97,17 +97,6 @@
   users.users.qbittorrent.uid = 872;
   users.groups.qbittorrent.gid = 872;
 
-  # Enable radarr.
-  services.radarr = {
-    enable = true;
-    dataDir = "/srv/tank/services/radarr/profile";
-  };
-
-  # Set UID and GID: 800 + sha256sum("radarr") % 100.
-  users.users.radarr.uid = lib.mkForce 819;
-  users.groups.radarr.gid = lib.mkForce 819;
-  users.users.radarr.isSystemUser = true;
-
   # Open firewall on tailscale0 for NFS and SMB.
   networking.firewall.interfaces."tailscale0" = {
     allowedTCPPorts = [ 111 445 2049 7878 8080 20048 ];
