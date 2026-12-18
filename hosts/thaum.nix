@@ -147,6 +147,18 @@
     postStart = lib.mkForce "";
   };
 
+  # Give Grafana its own database and role in the local PostgreSQL cluster.
+  # niks3 already enables PostgreSQL; these lists merge with its declarations.
+  services.postgresql = {
+    ensureDatabases = [ "grafana" ];
+    ensureUsers = [
+      {
+        name = "grafana";
+        ensureDBOwnership = true;
+      }
+    ];
+  };
+
   # Enable Grafana, using VictoriaMetrics as default backend.
   services.grafana = {
     enable = true;
@@ -158,6 +170,14 @@
       '';
     });
     settings = {
+      database = {
+        type = "postgres";
+        # Local socket + matching OS/DB role name (grafana) uses peer auth.
+        host = "/run/postgresql";
+        name = "grafana";
+        user = "grafana";
+        ssl_mode = "disable";
+      };
       server = {
         protocol = "socket";
         socket = "/run/grafana/grafana.sock";
