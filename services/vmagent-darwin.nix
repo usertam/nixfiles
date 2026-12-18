@@ -31,7 +31,7 @@ let
             regex = "(go|promhttp)_.*";
             action = "drop";
           }
-          # Say what the temperature sensors sit on, in the hw.type terms
+          # Say what the temperature sensors sit on, after the hw.type terms
           # of OpenTelemetry, so the dashboards need not know how each
           # platform names its sensors.
           {
@@ -50,7 +50,7 @@ let
             source_labels = [ "__name__" "sensor" ];
             regex = "node_thermal_temperature_celsius;NAND.*";
             target_label = "hw_type";
-            replacement = "physical_disk";
+            replacement = "disk";
           }
         ];
       }

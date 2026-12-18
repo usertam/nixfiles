@@ -39,14 +39,44 @@ in
               regex = "(go|promhttp)_.*";
               action = "drop";
             }
-            # Say what the temperature sensors sit on, in the hw.type terms
+            # Say what the temperature sensors sit on, after the hw.type terms
             # of OpenTelemetry, so the dashboards need not know how each
-            # platform names its sensors.
+            # platform names its sensors. A chip is named after where its
+            # device sits, not after its driver.
             {
               source_labels = [ "__name__" "chip" ];
               regex = "node_hwmon_temp_celsius;nvme_.*";
               target_label = "hw_type";
-              replacement = "physical_disk";
+              replacement = "disk";
+            }
+            # k10temp, on the PCI function every AMD processor has for it.
+            {
+              source_labels = [ "__name__" "chip" ];
+              regex = "node_hwmon_temp_celsius;pci0000:00_0000:00:18_3";
+              target_label = "hw_type";
+              replacement = "cpu";
+            }
+            # amdgpu on integrated graphics, the first device behind the
+            # processor's internal bridge. The bus number is up to firmware.
+            {
+              source_labels = [ "__name__" "chip" ];
+              regex = "node_hwmon_temp_celsius;0000:00:08_1_0000:[0-9a-f]{2}:00_0";
+              target_label = "hw_type";
+              replacement = "gpu";
+            }
+            # spd5118, the SPD hubs of DDR5 modules at their JEDEC addresses.
+            {
+              source_labels = [ "__name__" "chip" ];
+              regex = "node_hwmon_temp_celsius;i2c_.+_005[0-7]";
+              target_label = "hw_type";
+              replacement = "memory";
+            }
+            # Wi-Fi radios.
+            {
+              source_labels = [ "__name__" "chip" ];
+              regex = "node_hwmon_temp_celsius;ieee80211_phy.*";
+              target_label = "hw_type";
+              replacement = "network";
             }
           ];
         }
