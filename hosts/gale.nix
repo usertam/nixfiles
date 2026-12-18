@@ -15,7 +15,7 @@
   system.defaults.dock.persistent-apps = map (app: { inherit app; }) [
     "/System/Applications/Launchpad.app"
     "/System/Cryptexes/App/System/Applications/Safari.app"
-    "${config.system.primaryUserHome}/Applications/Home Manager Apps/VSCodium.app"
+    "${config.system.primaryUserHome}/Applications/Home Manager Apps/Zed.app"
     "${config.system.primaryUserHome}/Applications/Home Manager Apps/Ghostty.app"
     "/Applications/Spotify.app"
   ];
