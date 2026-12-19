@@ -49,6 +49,8 @@
         RuntimeDirectory = "tailscale-derper";
         RuntimeDirectoryMode = "0750";
         UMask = "0007";
+        # Filter the privileged system calls too, as the coturn module does.
+        SystemCallFilter = lib.mkForce [ "@system-service" "~@privileged @resources" ];
       };
       unitConfig.ConditionPathExists = meshPSKFile;
       # Restart on a switch, after systemd picks up the new units. If merely
