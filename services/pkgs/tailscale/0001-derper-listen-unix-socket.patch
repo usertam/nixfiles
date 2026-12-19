@@ -1,0 +1,80 @@
+diff --git a/cmd/derper/derper.go b/cmd/derper/derper.go
+index 25a1ee8..e0379a8 100644
+--- a/cmd/derper/derper.go
++++ b/cmd/derper/derper.go
+@@ -186,7 +186,11 @@ func main() {
+ 	}
+ 
+ 	listenHost, _, err := net.SplitHostPort(*addr)
+-	if err != nil {
++	_, unixSocket := unixSocketPath(*addr)
++	if unixSocket {
++		// There is no host for the STUN server to share; it binds to all.
++		listenHost = ""
++	} else if err != nil {
+ 		log.Fatalf("invalid server address: %v", err)
+ 	}
+ 
+@@ -197,7 +201,8 @@ func main() {
+ 
+ 	cfg := loadConfig()
+ 
+-	serveTLS := tsweb.IsProd443(*addr) || *certMode == "manual"
++	// A reverse proxy in front of a Unix domain socket serves TLS itself.
++	serveTLS := !unixSocket && (tsweb.IsProd443(*addr) || *certMode == "manual")
+ 
+ 	s := derpserver.New(cfg.PrivateKey, log.Printf)
+ 	s.SetVerifyClient(*verifyClients)
+@@ -454,11 +459,10 @@ func main() {
+ 	} else {
+ 		log.Printf("derper: serving on %s", *addr)
+ 		var ln net.Listener
+-		ln, err = lc.Listen(context.Background(), "tcp", httpsrv.Addr)
++		ln, err = listenHTTP(&lc, httpsrv.Addr, s)
+ 		if err != nil {
+ 			log.Fatal(err)
+ 		}
+-		ln = newTCPSaveSynListener(ln, s)
+ 		defer ln.Close()
+ 		err = httpsrv.Serve(ln)
+ 	}
+diff --git a/cmd/derper/unix_listener.go b/cmd/derper/unix_listener.go
+new file mode 100644
+index 0000000..3086549
+--- /dev/null
++++ b/cmd/derper/unix_listener.go
+@@ -0,0 +1,34 @@
++// Copyright (c) Tailscale Inc & contributors
++// SPDX-License-Identifier: BSD-3-Clause
++
++package main
++
++import (
++	"context"
++	"net"
++	"strings"
++
++	"tailscale.com/derp/derpserver"
++)
++
++// unixSocketPath returns the path of an -a address that names a Unix domain
++// socket to listen on, such as unix:/run/derper/derper.sock, instead of a
++// host and port.
++func unixSocketPath(addr string) (string, bool) {
++	return strings.CutPrefix(addr, "unix:")
++}
++
++// listenHTTP listens for the plain HTTP that derper serves when TLS is left
++// to a reverse proxy. A Unix domain socket is created under the process
++// umask, which decides who can connect, and is removed again when the
++// listener is closed.
++func listenHTTP(lc *net.ListenConfig, addr string, s *derpserver.Server) (net.Listener, error) {
++	if path, ok := unixSocketPath(addr); ok {
++		return net.Listen("unix", path)
++	}
++	ln, err := lc.Listen(context.Background(), "tcp", addr)
++	if err != nil {
++		return nil, err
++	}
++	return newTCPSaveSynListener(ln, s), nil
++}
