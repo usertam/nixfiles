@@ -1,10 +1,16 @@
-{ config, lib, ... }:
+{ config, lib, pkgs, ... }:
 
 {
   # Where derper serves; the derper module itself only knows of ports.
   options.services.tailscale.derper.socket = lib.mkOption {
     type = lib.types.path;
     description = "Unix socket for derper to serve on.";
+  };
+
+  # Where coturn takes TCP from nginx; the coturn module has no option for it.
+  options.services.coturn.tcp-proxy-socket = lib.mkOption {
+    type = lib.types.path;
+    description = "Unix socket for coturn to take proxied TCP connections on.";
   };
 
   config = {
@@ -72,17 +78,51 @@
         "http://unix:${config.services.tailscale.derper.socket}";
     };
 
-    # Enable coturn server; replacing tailscale's built-in one.
+    # Enable coturn server for STUN; replacing tailscale's built-in one.
     services.coturn = {
       enable = true;
-      # Reuse the TLS cert from ACME.
-      cert = "/var/lib/acme/derp.usertam.dev/fullchain.pem";
-      pkey = "/var/lib/acme/derp.usertam.dev/key.pem";
+      # Serve STUN alone, over UDP and TCP.
+      no-tls = true;
+      # TCP comes by way of nginx, which names the client it proxies for.
+      tcp-proxy-socket = "/run/coturn/coturn.sock";
+      extraConfig = ''
+        stun-only
+        tcp-proxy-socket=${config.services.coturn.tcp-proxy-socket}
+      '';
     };
 
-    # Enable coturn to read the TLS cert; restart it when the cert is provisioned.
-    users.users.turnserver.extraGroups = [ config.services.nginx.group ];
-    security.acme.certs."derp.usertam.dev".reloadServices = [ "coturn.service" ];
+    # Override the systemd coturn service.
+    systemd.services.coturn.serviceConfig = let
+      package = pkgs.coturn.overrideAttrs (prev: {
+        patches = (prev.patches or [ ]) ++ [
+          # Let coturn take proxied TCP on a unix socket, by tcp-proxy-socket.
+          ./pkgs/coturn/0001-tcp-proxy-listen-unix-socket.patch
+        ];
+      });
+    in {
+      # Run the patched coturn; the module has no package option to set.
+      ExecStart = lib.mkForce "${lib.getExe' package "turnserver"} -c /run/coturn/turnserver.cfg";
+      # Grants nginx access to the socket.
+      Group = lib.mkForce config.services.nginx.group;
+      RuntimeDirectoryMode = lib.mkForce "0750";
+      UMask = lib.mkForce "0007";
+    };
+
+    # Take STUN over TCP for coturn, with and without TLS, which ends here.
+    services.nginx.streamConfig = let
+      cert = config.security.acme.certs."derp.usertam.dev".directory;
+    in ''
+      server {
+        listen 0.0.0.0:3478;
+        listen [::]:3478;
+        listen 0.0.0.0:5349 ssl;
+        listen [::]:5349 ssl;
+        ssl_certificate ${cert}/fullchain.pem;
+        ssl_certificate_key ${cert}/key.pem;
+        proxy_pass unix:${config.services.coturn.tcp-proxy-socket};
+        proxy_protocol on;
+      }
+    '';
 
     # Wait for both IPv4 and IPv6 before reaching network-online.target.
     # To let coturn to enumerate the listening addresses properly.
@@ -91,22 +131,14 @@
     # Firewall rules for the relay.
     networking.firewall = {
       allowedTCPPorts = [
-        80    # ACME HTTP-01 + captive portal checks (derper)
+        80    # ACME HTTP-01 + DERP captive portal checks
         443   # DERP over TLS
-        3478  # coturn STUN/TURN
-        5349  # coturn TURNS
+        3478  # Coturn STUN
+        5349  # Coturn STUN over TLS
       ];
 
       allowedUDPPorts = [
-        3478  # coturn STUN/TURN
-        5349  # coturn DTLS
-      ];
-
-      allowedUDPPortRanges = [
-        { # coturn relay allocations
-          from = config.services.coturn.min-port;
-          to   = config.services.coturn.max-port;
-        }
+        3478  # Coturn STUN
       ];
     };
   };

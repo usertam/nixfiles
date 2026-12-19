@@ -1,0 +1,213 @@
+diff --git a/src/apps/relay/mainrelay.c b/src/apps/relay/mainrelay.c
+index 3993772..ad5cca2 100644
+--- a/src/apps/relay/mainrelay.c
++++ b/src/apps/relay/mainrelay.c
+@@ -141,6 +141,7 @@ turn_params_t turn_params = {
+     0,                     /* alt_tls_listener_port */
+     false,                 /* tls_port_configured */
+     0,                     /* tcp_proxy_port */
++    "",                    /* tcp_proxy_socket */
+     false,                 /* rfc5780 */
+ 
+     false, /* no_udp */
+@@ -998,6 +999,9 @@ static char Usage[] =
+     "loadbalancer should\n"
+     "						use the binary proxy protocol "
+     "(https://www.haproxy.org/download/1.8/doc/proxy-protocol.txt)\n"
++    " --tcp-proxy-socket		<path>		Support connections from TCP loadbalancer on this unix socket, "
++    "in place of\n"
++    "						all TCP and TLS listeners. The loadbalancer should use the proxy protocol.\n"
+     " -L, --listening-ip		<ip>		Listener IP address of relay server. Multiple listeners can be "
+     "specified.\n"
+     " --aux-server			<ip:port>	Auxiliary STUN/TURN server listening endpoint.\n"
+@@ -1560,6 +1564,7 @@ enum EXTRA_OPTS {
+   NO_UDP_OPT = 256,
+   NO_TCP_OPT,
+   TCP_PROXY_PORT_OPT,
++  TCP_PROXY_SOCKET_OPT,
+   NO_TLS_OPT,
+   DTLS_OPT,
+   NO_DTLS_OPT,
+@@ -1699,6 +1704,7 @@ static const struct myoption long_options[] = {
+     {"alt-listening-port", required_argument, NULL, ALT_PORT_OPT},
+     {"alt-tls-listening-port", required_argument, NULL, ALT_TLS_PORT_OPT},
+     {"tcp-proxy-port", required_argument, NULL, TCP_PROXY_PORT_OPT},
++    {"tcp-proxy-socket", required_argument, NULL, TCP_PROXY_SOCKET_OPT},
+     {"listening-ip", required_argument, NULL, 'L'},
+     {"relay-device", required_argument, NULL, 'i'},
+     {"relay-ip", required_argument, NULL, 'E'},
+@@ -2305,6 +2311,10 @@ static void set_option(int c, char *value) {
+     turn_params.tcp_proxy_port = get_port_value(value);
+     turn_params.tcp_use_proxy = true;
+     break;
++  case TCP_PROXY_SOCKET_OPT:
++    STRCPY(turn_params.tcp_proxy_socket, value);
++    turn_params.tcp_use_proxy = true;
++    break;
+   case MIN_PORT_OPT:
+     turn_params.min_port = get_port_value(value);
+     break;
+diff --git a/src/apps/relay/mainrelay.h b/src/apps/relay/mainrelay.h
+index c6cf03d..39f29a4 100644
+--- a/src/apps/relay/mainrelay.h
++++ b/src/apps/relay/mainrelay.h
+@@ -232,6 +232,7 @@ typedef struct _turn_params_ {
+   uint16_t alt_tls_listener_port;
+   bool tls_port_configured;
+   uint16_t tcp_proxy_port;
++  char tcp_proxy_socket[1025];
+   bool rfc5780;
+ 
+   bool no_udp;
+diff --git a/src/apps/relay/netengine.c b/src/apps/relay/netengine.c
+index 946fae5..e01d13c 100644
+--- a/src/apps/relay/netengine.c
++++ b/src/apps/relay/netengine.c
+@@ -1166,6 +1166,16 @@ static void setup_socket_per_thread_udp_listener_servers(void) {
+ static void setup_tcp_listener_servers(ioa_engine_handle e, struct relay_server *relay_server) {
+   size_t i = 0;
+ 
++  /* A unix socket takes the place of every TCP and TLS listener. Its path can
++   * be bound but once, so the first relay server takes all its connections. */
++  if (turn_params.tcp_proxy_socket[0]) {
++    if (!turn_params.no_tcp && (relay_server->id == 0)) {
++      create_unix_listener_server(turn_params.tcp_proxy_socket, turn_params.verbose, e, send_socket_to_general_relay,
++                                  relay_server);
++    }
++    return;
++  }
++
+   tls_listener_relay_server_type **tcp_services = (tls_listener_relay_server_type **)allocate_super_memory_engine(
+       e, sizeof(tls_listener_relay_server_type *) * turn_params.listener.services_number);
+   tls_listener_relay_server_type **tls_services = (tls_listener_relay_server_type **)allocate_super_memory_engine(
+diff --git a/src/apps/relay/ns_ioalib_engine_impl.c b/src/apps/relay/ns_ioalib_engine_impl.c
+index 8e89b48..9898668 100644
+--- a/src/apps/relay/ns_ioalib_engine_impl.c
++++ b/src/apps/relay/ns_ioalib_engine_impl.c
+@@ -1273,6 +1273,14 @@ int set_socket_options(ioa_socket_handle s) {
+ 
+   set_socket_options_fd(s->fd, s->st, s->family);
+ 
++  /* Proxied connections all come by the unix socket when there is one, which
++   * has neither a TTL nor a TOS to read. */
++  if ((s->st == TCP_SOCKET_PROXY) && turn_params.tcp_proxy_socket[0]) {
++    s->default_ttl = s->current_ttl = TTL_IGNORE;
++    s->default_tos = s->current_tos = TOS_IGNORE;
++    return 0;
++  }
++
+   s->default_ttl = get_raw_socket_ttl(s->fd, s->family);
+   s->current_ttl = s->default_ttl;
+ 
+diff --git a/src/apps/relay/tls_listener.c b/src/apps/relay/tls_listener.c
+index 84f68b7..8491164 100644
+--- a/src/apps/relay/tls_listener.c
++++ b/src/apps/relay/tls_listener.c
+@@ -43,6 +43,8 @@
+ 
+ #include <event2/listener.h>
+ #include <stdint.h>
++#include <sys/stat.h>
++#include <sys/un.h>
+ 
+ ///////////////////////////////////////////////////
+ 
+@@ -124,6 +126,23 @@ static void server_input_handler(struct evconnlistener *l, evutil_socket_t fd, s
+   FUNCEND;
+ }
+ 
++static void unix_server_input_handler(struct evconnlistener *l, evutil_socket_t fd, struct sockaddr *sa, int socklen,
++                                      void *arg) {
++
++  UNUSED_ARG(sa);
++  UNUSED_ARG(socklen);
++
++  tls_listener_relay_server_type *server = (tls_listener_relay_server_type *)arg;
++
++  if (!server) {
++    return;
++  }
++
++  /* The peer of a unix socket has no address to tell. Hand on the placeholder
++   * of the listener instead, for the proxy to name the client in its header. */
++  server_input_handler(l, fd, (struct sockaddr *)&(server->addr), (int)get_ioa_addr_len(&(server->addr)), arg);
++}
++
+ #if !defined(TURN_NO_SCTP)
+ 
+ static void sctp_server_input_handler(struct evconnlistener *l, evutil_socket_t fd, struct sockaddr *sa, int socklen,
+@@ -354,4 +373,59 @@ tls_listener_relay_server_type *create_tls_listener_server(const char *ifname, c
+   }
+ }
+ 
++tls_listener_relay_server_type *create_unix_listener_server(const char *path, int verbose, ioa_engine_handle e,
++                                                            ioa_engine_new_connection_event_handler send_socket,
++                                                            struct relay_server *relay_server) {
++
++  tls_listener_relay_server_type *server =
++      (tls_listener_relay_server_type *)allocate_super_memory_engine(e, sizeof(tls_listener_relay_server_type));
++
++  server->connect_cb = send_socket;
++  server->relay_server = relay_server;
++  server->verbose = verbose;
++  server->e = e;
++
++  /* Stands for both ends of a connection, until the proxy names them. */
++  if (make_ioa_addr((const uint8_t *)"0.0.0.0", 0, &server->addr) < 0) {
++    return NULL;
++  }
++
++  struct sockaddr_un sun;
++  memset(&sun, 0, sizeof(sun));
++  sun.sun_family = AF_UNIX;
++  if (strlen(path) >= sizeof(sun.sun_path)) {
++    TURN_LOG_FUNC(TURN_LOG_LEVEL_ERROR, "Fatal: path of unix socket is too long: %s\n", path);
++    exit(-1);
++  }
++  strcpy(sun.sun_path, path);
++
++  /* Clear away the socket of an earlier run. */
++  struct stat st;
++  if ((lstat(path, &st) == 0) && S_ISSOCK(st.st_mode)) {
++    unlink(path);
++  }
++
++  const evutil_socket_t fd = socket(AF_UNIX, SOCK_STREAM, 0);
++  if ((fd < 0) || (bind(fd, (const struct sockaddr *)&sun, sizeof(sun)) < 0)) {
++    TURN_LOG_FUNC(TURN_LOG_LEVEL_ERROR, "Fatal: cannot bind TCP proxy listener to unix socket %s: %s\n", path,
++                  strerror(errno));
++    exit(-1);
++  }
++
++  socket_set_nonblocking(fd);
++
++  server->l =
++      evconnlistener_new(server->e->event_base, unix_server_input_handler, server, LEV_OPT_CLOSE_ON_FREE, 1024, fd);
++
++  if (!(server->l)) {
++    TURN_LOG_FUNC(TURN_LOG_LEVEL_ERROR, "Cannot create TCP proxy listener on unix socket %s\n", path);
++    socket_closesocket(fd);
++    return NULL;
++  }
++
++  TURN_LOG_FUNC(TURN_LOG_LEVEL_INFO, "TCP proxy listener opened on unix socket %s\n", path);
++
++  return server;
++}
++
+ //////////////////////////////////////////////////////////////////
+diff --git a/src/apps/relay/tls_listener.h b/src/apps/relay/tls_listener.h
+index 6a933f7..719079d 100644
+--- a/src/apps/relay/tls_listener.h
++++ b/src/apps/relay/tls_listener.h
+@@ -59,6 +59,10 @@ tls_listener_relay_server_type *create_tls_listener_server(const char *ifname, c
+                                                            ioa_engine_new_connection_event_handler send_socket,
+                                                            struct relay_server *relay_server);
+ 
++tls_listener_relay_server_type *create_unix_listener_server(const char *path, int verbose, ioa_engine_handle e,
++                                                            ioa_engine_new_connection_event_handler send_socket,
++                                                            struct relay_server *relay_server);
++
+ ///////////////////////////////////////////
+ 
+ #ifdef __cplusplus
