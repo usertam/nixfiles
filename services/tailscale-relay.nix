@@ -4,6 +4,7 @@
   # Enable tailscale derper server.
   services.tailscale.derper = {
     enable = true;
+    configureNginx = true;
     # Honor the choice on services.tailscale.package.
     package = config.services.tailscale.package.derper;
     domain = "derp.usertam.dev";
@@ -40,8 +41,16 @@
       config.systemd.services.tailscale-derper.unitConfig.ConditionPathExists;
   };
 
-  # Enable ACME for derper.
-  services.nginx.virtualHosts."derp.usertam.dev".enableACME = true;
+  # Additional settings for nginx.
+  services.nginx.virtualHosts."derp.usertam.dev" = {
+    enableACME = true;
+    forceSSL = false;
+  };
+
+  # Clients probe for captive portals by IP, naming no virtual host. Pass
+  # those on to derper, as only it can answer the challenge in the request.
+  services.nginx.virtualHosts."_".locations."= /generate_204".proxyPass =
+    "http://127.0.0.1:${toString config.services.tailscale.derper.port}";
 
   # Enable coturn server; replacing tailscale's built-in one.
   services.coturn = {
