@@ -60,10 +60,10 @@ index c6cf03d..39f29a4 100644
  
    bool no_udp;
 diff --git a/src/apps/relay/netengine.c b/src/apps/relay/netengine.c
-index 946fae5..e01d13c 100644
+index 946fae5..91e6bf5 100644
 --- a/src/apps/relay/netengine.c
 +++ b/src/apps/relay/netengine.c
-@@ -1166,6 +1166,16 @@ static void setup_socket_per_thread_udp_listener_servers(void) {
+@@ -1166,6 +1166,23 @@ static void setup_socket_per_thread_udp_listener_servers(void) {
  static void setup_tcp_listener_servers(ioa_engine_handle e, struct relay_server *relay_server) {
    size_t i = 0;
  
@@ -71,8 +71,15 @@ index 946fae5..e01d13c 100644
 +   * be bound but once, so the first relay server takes all its connections. */
 +  if (turn_params.tcp_proxy_socket[0]) {
 +    if (!turn_params.no_tcp && (relay_server->id == 0)) {
-+      create_unix_listener_server(turn_params.tcp_proxy_socket, turn_params.verbose, e, send_socket_to_general_relay,
-+                                  relay_server);
++      if (get_real_general_relay_servers_number() > 1) {
++        TURN_LOG_FUNC(TURN_LOG_LEVEL_WARNING,
++                      "Unix TCP proxy socket uses relay thread 0 only\n");
++      }
++      if (!create_unix_listener_server(turn_params.tcp_proxy_socket, turn_params.verbose, e,
++                                       send_socket_to_general_relay, relay_server)) {
++        TURN_LOG_FUNC(TURN_LOG_LEVEL_ERROR, "Cannot create unix TCP proxy listener\n");
++        exit(-1);
++      }
 +    }
 +    return;
 +  }

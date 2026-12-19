@@ -1,19 +1,26 @@
 diff --git a/cmd/mcp-grafana/main.go b/cmd/mcp-grafana/main.go
-index 2a3c538..43f47ac 100644
+index 2a3c538..f773da6 100644
 --- a/cmd/mcp-grafana/main.go
 +++ b/cmd/mcp-grafana/main.go
-@@ -1831,6 +1831,17 @@ func main() {
+@@ -1831,6 +1831,24 @@ func main() {
  		}
  	}
  
 +	if socket := os.Getenv(grafanaUnixSocketEnvVar); socket != "" {
-+		// The default transport serves every client that does not bring its
-+		// own. The Grafana API client would, so it is handed this one instead.
-+		t := http.DefaultTransport.(*http.Transport)
++		// Some clients fall back to http.DefaultTransport rather than
++		// BaseTransport, so install the configured clone as the default too.
++		// Cloning leaves references captured before this point untouched.
++		base, ok := http.DefaultTransport.(*http.Transport)
++		if !ok {
++			fmt.Fprintln(os.Stderr, grafanaUnixSocketEnvVar+" needs http.DefaultTransport to be an *http.Transport")
++			os.Exit(2)
++		}
++		t := base.Clone()
 +		if err := dialGrafanaUnixSocket(t, os.Getenv("GRAFANA_URL"), socket); err != nil {
 +			fmt.Fprintln(os.Stderr, err)
 +			os.Exit(2)
 +		}
++		http.DefaultTransport = t
 +		grafanaConfig.BaseTransport = t
 +	}
 +

@@ -1,7 +1,8 @@
-diff -urN a/services/localzone.h b/services/localzone.h
---- a/services/localzone.h	2026-11-24 18:43:42.336066521 +0000
-+++ b/services/localzone.h	2026-11-24 18:43:42.337436560 +0000
-@@ -146,6 +146,10 @@
+diff --git a/services/localzone.h b/services/localzone.h
+index 436874e..6a4a6ac 100644
+--- a/services/localzone.h
++++ b/services/localzone.h
+@@ -146,6 +146,10 @@ struct local_zone {
  	/** the class of this zone. 
  	 * uses 'dclass' to not conflict with c++ keyword class. */
  	uint16_t dclass;
@@ -12,10 +13,11 @@ diff -urN a/services/localzone.h b/services/localzone.h
  
  	/** lock on the data in the structure
  	 * For the node, parent, name, namelen, namelabs, dclass, you
-diff -urN a/services/rpz.c b/services/rpz.c
---- a/services/rpz.c	2026-11-24 18:43:42.336083493 +0000
-+++ b/services/rpz.c	2026-11-24 18:43:42.337407393 +0000
-@@ -656,6 +656,99 @@
+diff --git a/services/rpz.c b/services/rpz.c
+index b5bccad..eccb5d7 100644
+--- a/services/rpz.c
++++ b/services/rpz.c
+@@ -656,6 +656,108 @@ strip_dname_origin(uint8_t* dname, size_t dnamelen, size_t originlen,
  	return newdnamelen + 1;	/* + 1 for root label */
  }
  
@@ -24,14 +26,15 @@ diff -urN a/services/rpz.c b/services/rpz.c
 + * "<name>" is not stored as a zone of its own. It is folded into the zone
 + * for "<name>", by setting rpz_wildcard on it. Blocklists commonly list
 + * every domain twice like that. Only action-only zones (no local data)
-+ * are folded. If a zone has rpz_wildcard set, there is no zone "*.<name>".
++ * are folded. If a zone has rpz_wildcard set, there is no zone "*.<name>"
++ * unless a local-data RR later needs one; then the wildcard is unfolded.
 + * The caller holds the lz lock for writing, and no zone locks.
-+ * @return true if the wildcard is now covered by its parent zone (also if
-+ *	it already was, the record is then a duplicate).
++ * @return 1 if newly folded, 2 if already folded (duplicate record),
++ *	-1 if unfolded to make a zone for local data, 0 if not folded.
 + */
 +static int
 +rpz_fold_wildcard(struct local_zones* lz, uint8_t* dname, size_t dnamelen,
-+	int dnamelabs, enum rpz_action a)
++	int dnamelabs, enum rpz_action a, enum localzone_type* unfolded_type)
 +{
 +	struct local_zone* p;
 +	int folded;
@@ -43,7 +46,15 @@ diff -urN a/services/rpz.c b/services/rpz.c
 +		return 0;
 +	lock_rw_wrlock(&p->lock);
 +	folded = p->rpz_wildcard;
-+	if(!folded && a != RPZ_LOCAL_DATA_ACTION &&
++	if(folded && a == RPZ_LOCAL_DATA_ACTION) {
++		/* The wildcard needs its own zone for local data; keep the
++		 * action type its parent had. */
++		p->rpz_wildcard = 0;
++		*unfolded_type = p->type;
++		folded = -1;
++	} else if(folded) {
++		folded = 2;
++	} else if(a != RPZ_LOCAL_DATA_ACTION &&
 +		p->type == rpz_action_to_localzone_type(a) &&
 +		p->data.count == 0) {
 +		p->rpz_wildcard = 1;
@@ -115,20 +126,30 @@ diff -urN a/services/rpz.c b/services/rpz.c
  static void
  rpz_insert_local_zones_trigger(struct local_zones* lz, uint8_t* dname,
  	size_t dnamelen, enum rpz_action a, uint16_t rrtype, uint16_t rrclass,
-@@ -705,6 +798,12 @@
- 		lock_rw_unlock(&lz->lock);
+@@ -708,7 +810,21 @@ rpz_insert_local_zones_trigger(struct local_zones* lz, uint8_t* dname,
  		return;
  	}
-+	if(z == NULL && rpz_fold_wildcard(lz, dname, dnamelen, dnamelabs, a)) {
-+		/* covered by the zone of the parent name */
-+		free(dname);
-+		lock_rw_unlock(&lz->lock);
-+		return;
-+	}
  	if(z == NULL) {
- 		tp = rpz_action_to_localzone_type(a);
+-		tp = rpz_action_to_localzone_type(a);
++		enum localzone_type unfolded_type = local_zone_invalid;
++		int folded = rpz_fold_wildcard(lz, dname, dnamelen, dnamelabs,
++			a, &unfolded_type);
++		if(folded > 0) {
++			/* covered by the zone of the parent name */
++			if(duplicate && folded == 2)
++				*duplicate = 1;
++			free(dname);
++			lock_rw_unlock(&lz->lock);
++			return;
++		}
++		if(folded < 0)
++			tp = unfolded_type;
++		else
++			tp = rpz_action_to_localzone_type(a);
  		z = local_zones_add_zone(lz, dname, dnamelen,
-@@ -716,6 +815,8 @@
+ 					 dnamelabs, rrclass, tp);
+ 		if(z == NULL) {
+@@ -718,6 +834,8 @@ rpz_insert_local_zones_trigger(struct local_zones* lz, uint8_t* dname,
  			return;
  		}
  		newzone = 1;
@@ -137,7 +158,7 @@ diff -urN a/services/rpz.c b/services/rpz.c
  	}
  	if(a == RPZ_LOCAL_DATA_ACTION) {
  		char* rrstr = sldns_wire2str_rr(rr, rr_len);
-@@ -1239,6 +1340,11 @@
+@@ -1245,6 +1363,11 @@ rpz_find_zone(struct local_zones* zones, uint8_t* qname, size_t qname_len, uint1
  		}
  		return NULL;
  	}
@@ -149,7 +170,7 @@ diff -urN a/services/rpz.c b/services/rpz.c
  	wc[0] = 1; /* length of wildcard label */
  	wc[1] = (uint8_t)'*'; /* wildcard label */
  	memmove(wc+2, ce, ce_len);
-@@ -1254,6 +1360,24 @@
+@@ -1260,6 +1383,24 @@ rpz_find_zone(struct local_zones* zones, uint8_t* qname, size_t qname_len, uint1
  	z = local_zones_find_le(zones, wc,
  		ce_len+2, ce_labs+1, qclass, &exact);
  	if(!z || !exact) {
@@ -174,10 +195,10 @@ diff -urN a/services/rpz.c b/services/rpz.c
  		lock_rw_unlock(&zones->lock);
  		return NULL;
  	}
-@@ -1378,11 +1502,30 @@
- {
+@@ -1389,11 +1530,32 @@ rpz_remove_local_zones_trigger(struct local_zones* zones, uint8_t* dname,
  	struct local_zone* z;
  	int delete_zone = 1;
+ 	int found = 0;
 +	int unfold = 0;
 +	enum localzone_type tp;
  	z = rpz_find_zone(zones, dname, dnamelen, rr_class,
@@ -195,19 +216,27 @@ diff -urN a/services/rpz.c b/services/rpz.c
 +				lock_rw_wrlock(&z->lock);
 +				if(z->rpz_wildcard &&
 +					a == localzone_type_to_rpz_action(
-+					z->type))
++					z->type)) {
 +					z->rpz_wildcard = 0;
++					found = 1;
++				}
 +				lock_rw_unlock(&z->lock);
 +				lock_rw_unlock(&zones->lock);
-+				return;
++				return found;
 +			}
 +		}
  		lock_rw_unlock(&zones->lock);
  		verbose(VERB_ALGO, "rpz: cannot remove RR from IXFR, "
  			"RPZ domain not found");
-@@ -1396,7 +1539,16 @@
+@@ -1409,11 +1571,21 @@ rpz_remove_local_zones_trigger(struct local_zones* zones, uint8_t* dname,
+ 	} else {
+ 		found = 1;
+ 	}
+-	lock_rw_unlock(&z->lock); 
+ 	if(a == RPZ_LOCAL_DATA_ACTION && !found) {
++		lock_rw_unlock(&z->lock);
  		lock_rw_unlock(&zones->lock);
- 		return;
+ 		return 0;
  	}
 +	if(delete_zone && z->rpz_wildcard) {
 +		/* the wildcard that is folded into this zone stays */
@@ -215,7 +244,7 @@ diff -urN a/services/rpz.c b/services/rpz.c
 +		z->rpz_wildcard = 0;
 +	}
 +	tp = z->type;
- 	lock_rw_unlock(&z->lock); 
++	lock_rw_unlock(&z->lock); 
 +	if(unfold) {
 +		rpz_unfold_wildcard(zones, z, tp);
 +	}

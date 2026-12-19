@@ -1,7 +1,8 @@
-diff -urN a/services/authzone.c b/services/authzone.c
---- a/services/authzone.c	2026-11-24 18:43:42.323906411 +0000
-+++ b/services/authzone.c	2026-11-24 18:43:42.325207310 +0000
-@@ -1222,6 +1222,15 @@
+diff --git a/services/authzone.c b/services/authzone.c
+index 042e936..8bec132 100644
+--- a/services/authzone.c
++++ b/services/authzone.c
+@@ -1222,6 +1222,15 @@ az_insert_rr(struct auth_zone* z, uint8_t* rr, size_t rr_len,
  		if(duplicate) *duplicate=1; /* treat as bad insert */
  		return 1;
  	}
@@ -12,28 +13,169 @@ diff -urN a/services/authzone.c b/services/authzone.c
 +		 * serial and transfer bookkeeping. */
 +		return rpz_insert_rr(z->rpz, z->name, z->namelen, dname,
 +			dname_len, rr_type, rr_class, rr_ttl, rdata, rdatalen,
-+			rr, rr_len);
++			rr, rr_len, duplicate);
 +	}
  	if(!(node=az_domain_find_or_create(z, dname, dname_len))) {
  		log_err("cannot create domain");
  		return 0;
-@@ -1338,6 +1347,12 @@
+@@ -1238,7 +1247,7 @@ az_insert_rr(struct auth_zone* z, uint8_t* rr, size_t rr_len,
+ 	if(z->rpz) {
+ 		if(!(rpz_insert_rr(z->rpz, z->name, z->namelen, dname,
+ 			dname_len, rr_type, rr_class, rr_ttl, rdata, rdatalen,
+-			rr, rr_len)))
++			rr, rr_len, NULL)))
+ 			return 0;
+ 	}
+ 	return 1;
+@@ -1338,6 +1347,14 @@ az_remove_rr(struct auth_zone* z, uint8_t* rr, size_t rr_len,
  		 * zone transfer */
  		return 0;
  	}
 +	if(z->rpz && query_dname_compare(dname, z->name) != 0) {
 +		/* not stored in the auth zone tree, see az_insert_rr */
-+		rpz_remove_rr(z->rpz, z->name, z->namelen, dname, dname_len,
-+			rr_type, rr_class, rdata, rdatalen);
++		if(!rpz_remove_rr(z->rpz, z->name, z->namelen, dname,
++			dname_len, rr_type, rr_class, rdata, rdatalen) &&
++			nonexist)
++			*nonexist = 1;
 +		return 1;
 +	}
  	node = az_find_name(z, dname, dname_len);
  	if(!node) {
  		/* node with that name does not exist */
-diff -urN a/services/rpz.c b/services/rpz.c
---- a/services/rpz.c	2026-11-24 18:43:42.323998647 +0000
-+++ b/services/rpz.c	2026-11-24 18:43:42.325312059 +0000
-@@ -1381,6 +1381,9 @@
+diff --git a/services/rpz.c b/services/rpz.c
+index 1a23e52..b5bccad 100644
+--- a/services/rpz.c
++++ b/services/rpz.c
+@@ -659,7 +659,8 @@ strip_dname_origin(uint8_t* dname, size_t dnamelen, size_t originlen,
+ static void
+ rpz_insert_local_zones_trigger(struct local_zones* lz, uint8_t* dname,
+ 	size_t dnamelen, enum rpz_action a, uint16_t rrtype, uint16_t rrclass,
+-	uint32_t ttl, uint8_t* rdata, size_t rdata_len, uint8_t* rr, size_t rr_len)
++	uint32_t ttl, uint8_t* rdata, size_t rdata_len, uint8_t* rr, size_t rr_len,
++	int* duplicate)
+ {
+ 	struct local_zone* z;
+ 	enum localzone_type tp = local_zone_always_transparent;
+@@ -700,6 +701,7 @@ rpz_insert_local_zones_trigger(struct local_zones* lz, uint8_t* dname,
+ 		if(rrstr[0])
+ 			rrstr[strlen(rrstr)-1]=0; /* remove newline */
+ 		verbose(VERB_ALGO, "rpz: skipping duplicate record: '%s'", rrstr);
++		if(duplicate) *duplicate = 1;
+ 		free(rrstr);
+ 		free(dname);
+ 		lock_rw_unlock(&lz->lock);
+@@ -758,7 +760,8 @@ rpz_log_dname(char const* msg, uint8_t* dname, size_t dname_len)
+ static void
+ rpz_insert_qname_trigger(struct rpz* r, uint8_t* dname, size_t dnamelen,
+ 	enum rpz_action a, uint16_t rrtype, uint16_t rrclass, uint32_t ttl,
+-	uint8_t* rdata, size_t rdata_len, uint8_t* rr, size_t rr_len)
++	uint8_t* rdata, size_t rdata_len, uint8_t* rr, size_t rr_len,
++	int* duplicate)
+ {
+ 	if(a == RPZ_INVALID_ACTION) {
+ 		verbose(VERB_ALGO, "rpz: skipping invalid action");
+@@ -767,7 +770,8 @@ rpz_insert_qname_trigger(struct rpz* r, uint8_t* dname, size_t dnamelen,
+ 	}
+ 
+ 	rpz_insert_local_zones_trigger(r->local_zones, dname, dnamelen, a, rrtype,
+-				       rrclass, ttl, rdata, rdata_len, rr, rr_len);
++				       rrclass, ttl, rdata, rdata_len, rr, rr_len,
++				       duplicate);
+ }
+ 
+ static int
+@@ -826,7 +830,7 @@ rpz_insert_nsdname_trigger(struct rpz* r, uint8_t* dname, size_t dnamelen,
+ 	/* dname_stripped is consumed or freed by the insert routine */
+ 	rpz_insert_local_zones_trigger(r->nsdname_zones, dname_stripped,
+ 		dnamelen_stripped, a, rrtype, rrclass, ttl, rdata, rdata_len,
+-		rr, rr_len);
++		rr, rr_len, NULL);
+ }
+ 
+ static int
+@@ -1091,7 +1095,8 @@ rpz_insert_response_ip_trigger(struct rpz* r, uint8_t* dname, size_t dnamelen,
+ int
+ rpz_insert_rr(struct rpz* r, uint8_t* azname, size_t aznamelen, uint8_t* dname,
+ 	size_t dnamelen, uint16_t rr_type, uint16_t rr_class, uint32_t rr_ttl,
+-	uint8_t* rdatawl, size_t rdatalen, uint8_t* rr, size_t rr_len)
++	uint8_t* rdatawl, size_t rdatalen, uint8_t* rr, size_t rr_len,
++	int* duplicate)
+ {
+ 	size_t policydnamelen;
+ 	/* name is free'd in local_zone delete */
+@@ -1099,6 +1104,7 @@ rpz_insert_rr(struct rpz* r, uint8_t* azname, size_t aznamelen, uint8_t* dname,
+ 	enum rpz_action a;
+ 	uint8_t* policydname;
+ 
++	if(duplicate) *duplicate = 0;
+ 	if(rpz_type_ignored(rr_type)) {
+ 		/* this rpz action is not valid, eg. this is the SOA or NS RR */
+ 		return 1;
+@@ -1141,7 +1147,7 @@ rpz_insert_rr(struct rpz* r, uint8_t* azname, size_t aznamelen, uint8_t* dname,
+ 		/* policydname will be consumed, no free */
+ 		rpz_insert_qname_trigger(r, policydname, policydnamelen,
+ 			a, rr_type, rr_class, rr_ttl, rdatawl, rdatalen, rr,
+-			rr_len);
++			rr_len, duplicate);
+ 	} else if(t == RPZ_RESPONSE_IP_TRIGGER) {
+ 		rpz_insert_response_ip_trigger(r, policydname, policydnamelen,
+ 			a, rr_type, rr_class, rr_ttl, rdatawl, rdatalen, rr,
+@@ -1301,11 +1307,12 @@ rpz_find_synthesized_rrset(uint16_t qtype,
+ static int
+ rpz_data_delete_rr(struct local_zone* z, uint8_t* policydname,
+ 	size_t policydnamelen, uint16_t rr_type, uint8_t* rdata,
+-	size_t rdatalen)
++	size_t rdatalen, int* found)
+ {
+ 	struct local_data* ld;
+ 	struct packed_rrset_data* d;
+ 	size_t index;
++	*found = 0;
+ 	ld = local_zone_find_data(z, policydname, policydnamelen,
+ 		dname_count_labels(policydname));
+ 	if(ld) {
+@@ -1318,6 +1325,7 @@ rpz_data_delete_rr(struct local_zone* z, uint8_t* policydname,
+ 			return 0;
+ 		d = (struct packed_rrset_data*)p->rrset->entry.data;
+ 		if(packed_rrset_find_rr(d, rdata, rdatalen, &index)) {
++			*found = 1;
+ 			if(d->count == 1) {
+ 				/* no memory recycling for zone deletions ... */
+ 				if(prev) prev->next = p->next;
+@@ -1344,10 +1352,11 @@ rpz_data_delete_rr(struct local_zone* z, uint8_t* policydname,
+  */
+ static int
+ rpz_rrset_delete_rr(struct resp_addr* raddr, uint16_t rr_type, uint8_t* rdata,
+-	size_t rdatalen)
++	size_t rdatalen, int* found)
+ {
+ 	size_t index;
+ 	struct packed_rrset_data* d;
++	*found = 0;
+ 	if(!raddr->data)
+ 		return 1;
+ 	d = raddr->data->entry.data;
+@@ -1355,6 +1364,7 @@ rpz_rrset_delete_rr(struct resp_addr* raddr, uint16_t rr_type, uint8_t* rdata,
+ 		return 0;
+ 	}
+ 	if(packed_rrset_find_rr(d, rdata, rdatalen, &index)) {
++		*found = 1;
+ 		if(d->count == 1) {
+ 			/* regional alloc'd */
+ 			raddr->data->entry.data = NULL; 
+@@ -1371,46 +1381,57 @@ rpz_rrset_delete_rr(struct resp_addr* raddr, uint16_t rr_type, uint8_t* rdata,
+ }
+ 
+ /** Remove RR from rpz localzones structure */
+-static void
++static int
+ rpz_remove_local_zones_trigger(struct local_zones* zones, uint8_t* dname,
+ 	size_t dnamelen, enum rpz_action a, uint16_t rr_type,
+ 	uint16_t rr_class, uint8_t* rdatawl, size_t rdatalen)
+ {
+ 	struct local_zone* z;
+ 	int delete_zone = 1;
++	int found = 0;
  	z = rpz_find_zone(zones, dname, dnamelen, rr_class,
  		1 /* only exact */, 1 /* wr lock */, 1 /* keep lock*/);
  	if(!z) {
@@ -42,4 +184,322 @@ diff -urN a/services/rpz.c b/services/rpz.c
 +		lock_rw_unlock(&zones->lock);
  		verbose(VERB_ALGO, "rpz: cannot remove RR from IXFR, "
  			"RPZ domain not found");
- 		return;
+-		return;
++		return 0;
+ 	}
+ 	if(a == RPZ_LOCAL_DATA_ACTION)
+ 		delete_zone = rpz_data_delete_rr(z, dname,
+-			dnamelen, rr_type, rdatawl, rdatalen);
++			dnamelen, rr_type, rdatawl, rdatalen, &found);
+ 	else if(a != localzone_type_to_rpz_action(z->type)) {
+ 		lock_rw_unlock(&z->lock);
+ 		lock_rw_unlock(&zones->lock);
+-		return;
++		return 1;
++	} else {
++		found = 1;
+ 	}
+ 	lock_rw_unlock(&z->lock); 
++	if(a == RPZ_LOCAL_DATA_ACTION && !found) {
++		lock_rw_unlock(&zones->lock);
++		return 0;
++	}
+ 	if(delete_zone) {
+ 		local_zones_del_zone(zones, z);
+ 	}
+ 	lock_rw_unlock(&zones->lock);
++	return 1;
+ }
+ 
+ /** Remove RR from RPZ's local-zone */
+-static void
++static int
+ rpz_remove_qname_trigger(struct rpz* r, uint8_t* dname, size_t dnamelen,
+ 	enum rpz_action a, uint16_t rr_type, uint16_t rr_class,
+ 	uint8_t* rdatawl, size_t rdatalen)
+ {
+-	rpz_remove_local_zones_trigger(r->local_zones, dname, dnamelen,
++	return rpz_remove_local_zones_trigger(r->local_zones, dname, dnamelen,
+ 		a, rr_type, rr_class, rdatawl, rdatalen);
+ }
+ 
+-static void
++static int
+ rpz_remove_response_ip_trigger(struct rpz* r, uint8_t* dname, size_t dnamelen,
+ 	enum rpz_action a, uint16_t rr_type, uint8_t* rdatawl, size_t rdatalen)
+ {
+@@ -1419,9 +1440,10 @@ rpz_remove_response_ip_trigger(struct rpz* r, uint8_t* dname, size_t dnamelen,
+ 	socklen_t addrlen;
+ 	int net, af;
+ 	int delete_respip = 1;
++	int found = 0;
+ 
+ 	if(!netblockdnametoaddr(dname, dnamelen, &addr, &addrlen, &net, &af))
+-		return;
++		return 1; /* was not inserted either */
+ 
+ 	lock_rw_wrlock(&r->respip_set->lock);
+ 	if(!(node = (struct resp_addr*)addr_tree_find(
+@@ -1429,19 +1451,28 @@ rpz_remove_response_ip_trigger(struct rpz* r, uint8_t* dname, size_t dnamelen,
+ 		verbose(VERB_ALGO, "rpz: cannot remove RR from IXFR, "
+ 			"RPZ domain not found");
+ 		lock_rw_unlock(&r->respip_set->lock);
+-		return;
++		return 0;
+ 	}
+ 
+ 	lock_rw_wrlock(&node->lock);
+ 	if(a == RPZ_LOCAL_DATA_ACTION) {
+ 		/* remove RR, signal whether RR can be removed */
+ 		delete_respip = rpz_rrset_delete_rr(node, rr_type, rdatawl, 
+-			rdatalen);
++			rdatalen, &found);
++		/* respip_enter_rr only stores a CNAME, or addresses of the
++		 * family of the netblock; other data was not inserted. */
++		if(rr_type != LDNS_RR_TYPE_CNAME &&
++			((af == AF_INET && rr_type != LDNS_RR_TYPE_A) ||
++			(af == AF_INET6 && rr_type != LDNS_RR_TYPE_AAAA)))
++			found = 1;
++	} else {
++		found = 1;
+ 	}
+ 	lock_rw_unlock(&node->lock);
+ 	if(delete_respip)
+ 		respip_sockaddr_delete(r->respip_set, node);
+ 	lock_rw_unlock(&r->respip_set->lock);
++	return found;
+ }
+ 
+ /** find and remove type from list of local_rrset entries*/
+@@ -1465,17 +1496,19 @@ del_local_rrset_from_list(struct local_rrset** list_head, uint16_t dtype)
+  * from the linked list. Returns if the local data is empty and the node can
+  * be deleted too, or not. */
+ static int rpz_remove_clientip_rr(struct clientip_synthesized_rr* node,
+-	uint16_t rr_type, uint8_t* rdatawl, size_t rdatalen)
++	uint16_t rr_type, uint8_t* rdatawl, size_t rdatalen, int* found)
+ {
+ 	struct local_rrset* rrset;
+ 	struct packed_rrset_data* d;
+ 	size_t index;
++	*found = 0;
+ 	rrset = rpz_find_synthesized_rrset(rr_type, node, 0);
+ 	if(rrset == NULL)
+ 		return 0; /* type not found, ignore */
+ 	d = (struct packed_rrset_data*)rrset->rrset->entry.data;
+ 	if(!packed_rrset_find_rr(d, rdatawl, rdatalen, &index))
+ 		return 0; /* RR not found, ignore */
++	*found = 1;
+ 	if(d->count == 1) {
+ 		/* regional alloc'd */
+ 		/* delete the type entry from the list */
+@@ -1491,13 +1524,14 @@ static int rpz_remove_clientip_rr(struct clientip_synthesized_rr* node,
+ }
+ 
+ /** remove trigger RR from clientip_syntheized set tree. */
+-static void
++static int
+ rpz_clientip_remove_trigger_rr(struct clientip_synthesized_rrset* set,
+ 	struct sockaddr_storage* addr, socklen_t addrlen, int net,
+ 	enum rpz_action a, uint16_t rr_type, uint8_t* rdatawl, size_t rdatalen)
+ {
+ 	struct clientip_synthesized_rr* node;
+ 	int delete_node = 1;
++	int found = 0;
+ 
+ 	lock_rw_wrlock(&set->lock);
+ 	node = (struct clientip_synthesized_rr*)addr_tree_find(&set->entries,
+@@ -1507,16 +1541,19 @@ rpz_clientip_remove_trigger_rr(struct clientip_synthesized_rrset* set,
+ 		verbose(VERB_ALGO, "rpz: cannot remove RR from IXFR, "
+ 			"RPZ address, netblock not found");
+ 		lock_rw_unlock(&set->lock);
+-		return;
++		return 0;
+ 	}
+ 	lock_rw_wrlock(&node->lock);
+ 	if(a == RPZ_LOCAL_DATA_ACTION) {
+ 		/* remove RR, signal whether entry can be removed */
+ 		delete_node = rpz_remove_clientip_rr(node, rr_type, rdatawl,
+-			rdatalen);
++			rdatalen, &found);
+ 	} else if(a != node->action) {
+ 		/* ignore the RR with different action specification */
+ 		delete_node = 0;
++		found = 1;
++	} else {
++		found = 1;
+ 	}
+ 	if(delete_node) {
+ 		rbtree_delete(&set->entries, node->node.node.key);
+@@ -1526,10 +1563,11 @@ rpz_clientip_remove_trigger_rr(struct clientip_synthesized_rrset* set,
+ 	if(delete_node) {
+ 		lock_rw_destroy(&node->lock);
+ 	}
++	return found;
+ }
+ 
+ /** Remove clientip trigger RR from RPZ. */
+-static void
++static int
+ rpz_remove_clientip_trigger(struct rpz* r, uint8_t* dname, size_t dnamelen,
+ 	enum rpz_action a, uint16_t rr_type, uint8_t* rdatawl, size_t rdatalen)
+ {
+@@ -1537,15 +1575,15 @@ rpz_remove_clientip_trigger(struct rpz* r, uint8_t* dname, size_t dnamelen,
+ 	socklen_t addrlen;
+ 	int net, af;
+ 	if(a == RPZ_INVALID_ACTION)
+-		return;
++		return 1;
+ 	if(!netblockdnametoaddr(dname, dnamelen, &addr, &addrlen, &net, &af))
+-		return;
+-	rpz_clientip_remove_trigger_rr(r->client_set, &addr, addrlen, net,
++		return 1; /* was not inserted either */
++	return rpz_clientip_remove_trigger_rr(r->client_set, &addr, addrlen, net,
+ 		a, rr_type, rdatawl, rdatalen);
+ }
+ 
+ /** Remove nsip trigger RR from RPZ. */
+-static void
++static int
+ rpz_remove_nsip_trigger(struct rpz* r, uint8_t* dname, size_t dnamelen,
+ 	enum rpz_action a, uint16_t rr_type, uint8_t* rdatawl, size_t rdatalen)
+ {
+@@ -1553,32 +1591,34 @@ rpz_remove_nsip_trigger(struct rpz* r, uint8_t* dname, size_t dnamelen,
+ 	socklen_t addrlen;
+ 	int net, af;
+ 	if(a == RPZ_INVALID_ACTION)
+-		return;
++		return 1;
+ 	if(!netblockdnametoaddr(dname, dnamelen, &addr, &addrlen, &net, &af))
+-		return;
+-	rpz_clientip_remove_trigger_rr(r->ns_set, &addr, addrlen, net,
++		return 1; /* was not inserted either */
++	return rpz_clientip_remove_trigger_rr(r->ns_set, &addr, addrlen, net,
+ 		a, rr_type, rdatawl, rdatalen);
+ }
+ 
+ /** Remove nsdname trigger RR from RPZ. */
+-static void
++static int
+ rpz_remove_nsdname_trigger(struct rpz* r, uint8_t* dname, size_t dnamelen,
+ 	enum rpz_action a, uint16_t rr_type, uint16_t rr_class,
+ 	uint8_t* rdatawl, size_t rdatalen)
+ {
+ 	uint8_t* dname_stripped = NULL;
+ 	size_t dnamelen_stripped = 0;
++	int found;
+ 	if(a == RPZ_INVALID_ACTION)
+-		return;
++		return 1;
+ 	if(!rpz_strip_nsdname_suffix(dname, dnamelen, &dname_stripped,
+ 		&dnamelen_stripped))
+-		return;
+-	rpz_remove_local_zones_trigger(r->nsdname_zones, dname_stripped,
++		return 1;
++	found = rpz_remove_local_zones_trigger(r->nsdname_zones, dname_stripped,
+ 		dnamelen_stripped, a, rr_type, rr_class, rdatawl, rdatalen);
+ 	free(dname_stripped);
++	return found;
+ }
+ 
+-void
++int
+ rpz_remove_rr(struct rpz* r, uint8_t* azname, size_t aznamelen, uint8_t* dname,
+ 	size_t dnamelen, uint16_t rr_type, uint16_t rr_class, uint8_t* rdatawl,
+ 	size_t rdatalen)
+@@ -1587,53 +1627,55 @@ rpz_remove_rr(struct rpz* r, uint8_t* azname, size_t aznamelen, uint8_t* dname,
+ 	enum rpz_trigger t;
+ 	enum rpz_action a;
+ 	uint8_t* policydname;
++	int found = 1;
+ 
+ 	if(rpz_type_ignored(rr_type)) {
+ 		/* this rpz action is not valid, eg. this is the SOA or NS RR */
+-		return;
++		return 1;
+ 	}
+ 	if(!dname_subdomain_c(dname, azname)) {
+ 		/* not subdomain of the RPZ zone. */
+-		return;
++		return 1;
+ 	}
+ 
+ 	if(!(policydname = calloc(1, LDNS_MAX_DOMAINLEN + 1)))
+-		return;
++		return 0;
+ 
+ 	a = rpz_rr_to_action(rr_type, rdatawl, rdatalen);
+ 	if(a == RPZ_INVALID_ACTION) {
+ 		free(policydname);
+-		return;
++		return 1;
+ 	}
+ 	if(!(policydnamelen = strip_dname_origin(dname, dnamelen, aznamelen,
+ 		policydname, LDNS_MAX_DOMAINLEN + 1))) {
+ 		free(policydname);
+-		return;
++		return 0;
+ 	}
+ 	t = rpz_dname_to_trigger(policydname, policydnamelen);
+ 	if(t == RPZ_INVALID_TRIGGER) {
+ 		/* skipping invalid trigger */
+ 		free(policydname);
+-		return;
++		return 1;
+ 	}
+ 	if(t == RPZ_QNAME_TRIGGER) {
+-		rpz_remove_qname_trigger(r, policydname, policydnamelen, a,
++		found = rpz_remove_qname_trigger(r, policydname, policydnamelen, a,
+ 			rr_type, rr_class, rdatawl, rdatalen);
+ 	} else if(t == RPZ_RESPONSE_IP_TRIGGER) {
+-		rpz_remove_response_ip_trigger(r, policydname, policydnamelen,
++		found = rpz_remove_response_ip_trigger(r, policydname, policydnamelen,
+ 			a, rr_type, rdatawl, rdatalen);
+ 	} else if(t == RPZ_CLIENT_IP_TRIGGER) {
+-		rpz_remove_clientip_trigger(r, policydname, policydnamelen, a,
++		found = rpz_remove_clientip_trigger(r, policydname, policydnamelen, a,
+ 			rr_type, rdatawl, rdatalen);
+ 	} else if(t == RPZ_NSIP_TRIGGER) {
+-		rpz_remove_nsip_trigger(r, policydname, policydnamelen, a,
++		found = rpz_remove_nsip_trigger(r, policydname, policydnamelen, a,
+ 			rr_type, rdatawl, rdatalen);
+ 	} else if(t == RPZ_NSDNAME_TRIGGER) {
+-		rpz_remove_nsdname_trigger(r, policydname, policydnamelen, a,
++		found = rpz_remove_nsdname_trigger(r, policydname, policydnamelen, a,
+ 			rr_type, rr_class, rdatawl, rdatalen);
+ 	}
+ 	/* else it was an unsupported trigger, also skipped. */
+ 	free(policydname);
++	return found;
+ }
+ 
+ /** print log information for an applied RPZ policy. Based on local-zone's
+diff --git a/services/rpz.h b/services/rpz.h
+index 6b5f17d..c3d619a 100644
+--- a/services/rpz.h
++++ b/services/rpz.h
+@@ -140,11 +140,13 @@ struct rpz {
+  * @param rdatalen: length if the RR, including the prepended rdata size
+  * @param rr: the complete RR, for logging purposes
+  * @param rr_len: the length of the complete RR
++ * @param duplicate: set for a duplicate RPZ trigger, if nonNULL
+  * @return: 0 on error
+  */
+ int rpz_insert_rr(struct rpz* r, uint8_t* azname, size_t aznamelen, uint8_t* dname,
+ 	size_t dnamelen, uint16_t rr_type, uint16_t rr_class, uint32_t rr_ttl,
+-	uint8_t* rdatawl, size_t rdatalen, uint8_t* rr, size_t rr_len);
++	uint8_t* rdatawl, size_t rdatalen, uint8_t* rr, size_t rr_len,
++	int* duplicate);
+ 
+ /**
+  * Delete policy matching RR, used for IXFR.
+@@ -157,8 +159,9 @@ int rpz_insert_rr(struct rpz* r, uint8_t* azname, size_t aznamelen, uint8_t* dna
+  * @param rr_class: RR class of the RR
+  * @param rdatawl: rdata of the RR, prepended with the rdata size
+  * @param rdatalen: length if the RR, including the prepended rdata size
++ * @return: 0 if the trigger was not found
+  */
+-void rpz_remove_rr(struct rpz* r, uint8_t* azname, size_t aznamelen,
++int rpz_remove_rr(struct rpz* r, uint8_t* azname, size_t aznamelen,
+ 	uint8_t* dname, size_t dnamelen, uint16_t rr_type, uint16_t rr_class,
+ 	uint8_t* rdatawl, size_t rdatalen);
+ 

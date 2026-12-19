@@ -1,5 +1,5 @@
 diff --git a/cmd/mcp-grafana/main.go b/cmd/mcp-grafana/main.go
-index 43f47ac..5042732 100644
+index f773da6..b66c84e 100644
 --- a/cmd/mcp-grafana/main.go
 +++ b/cmd/mcp-grafana/main.go
 @@ -873,6 +873,10 @@ func checkCallerAuthPolicy(transport, address string, tokens []string, logger *s
@@ -13,11 +13,15 @@ index 43f47ac..5042732 100644
  	if mcpgrafana.IsLoopbackOnlyBind(address) {
  		logger.Warn("No caller authentication configured. The server is bound to a loopback address, so only local processes can reach it. Set --server-auth-token (or "+serverAuthTokenEnvVar+") to require authentication for non-local callers.", "address", address)
  		return
-@@ -1082,6 +1086,9 @@ func runHTTPServer(
+@@ -1082,6 +1086,13 @@ func runHTTPServer(
  }
  
  func listenHTTP(address string) (net.Listener, error) {
-+	if path, ok := unixSocketPath(address); ok {
++	if strings.HasPrefix(address, "unix:") {
++		path, ok := unixSocketPath(address)
++		if !ok {
++			return nil, fmt.Errorf("empty unix socket path in %q", address)
++		}
 +		return listenUnix(path)
 +	}
  	listener, err := net.Listen("tcp", address)
@@ -25,10 +29,10 @@ index 43f47ac..5042732 100644
  		return nil, fmt.Errorf("listen on %q: %w", address, err)
 diff --git a/cmd/mcp-grafana/unix_listener.go b/cmd/mcp-grafana/unix_listener.go
 new file mode 100644
-index 0000000..c224e31
+index 0000000..c92e681
 --- /dev/null
 +++ b/cmd/mcp-grafana/unix_listener.go
-@@ -0,0 +1,25 @@
+@@ -0,0 +1,29 @@
 +package main
 +
 +import (
@@ -41,7 +45,11 @@ index 0000000..c224e31
 +// socket to listen on, such as unix:/run/mcp-grafana/mcp-grafana.sock,
 +// instead of a host and port.
 +func unixSocketPath(address string) (string, bool) {
-+	return strings.CutPrefix(address, "unix:")
++	path, ok := strings.CutPrefix(address, "unix:")
++	if !ok || path == "" {
++		return "", false
++	}
++	return path, true
 +}
 +
 +// listenUnix listens on the Unix domain socket at path. The socket is created
@@ -56,10 +64,10 @@ index 0000000..c224e31
 +}
 diff --git a/cmd/mcp-grafana/unix_listener_test.go b/cmd/mcp-grafana/unix_listener_test.go
 new file mode 100644
-index 0000000..40f6586
+index 0000000..619fc24
 --- /dev/null
 +++ b/cmd/mcp-grafana/unix_listener_test.go
-@@ -0,0 +1,74 @@
+@@ -0,0 +1,81 @@
 +package main
 +
 +import (
@@ -119,6 +127,13 @@ index 0000000..40f6586
 +	_ = srv.Close()
 +	if _, err := os.Lstat(sock); !os.IsNotExist(err) {
 +		t.Fatalf("expected the socket to be removed on close; got %v", err)
++	}
++}
++
++func TestListenHTTP_EmptyUnixSocket(t *testing.T) {
++	if ln, err := listenHTTP("unix:"); err == nil {
++		_ = ln.Close()
++		t.Fatalf("expected an error for an empty unix socket path")
 +	}
 +}
 +

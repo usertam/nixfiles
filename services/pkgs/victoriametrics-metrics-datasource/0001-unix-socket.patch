@@ -10,15 +10,15 @@ index 71d1f24..03e60c9 100644
 +		logger.Error("Error configuring unix socket", "error", err)
 +		return nil, err
 +	}
-
+ 
  	cl, err := httpclient.New(opts)
  	if err != nil {
 diff --git a/pkg/plugin/unixsocket.go b/pkg/plugin/unixsocket.go
 new file mode 100644
-index 0000000..f714f3f
+index 0000000..d1def81
 --- /dev/null
 +++ b/pkg/plugin/unixsocket.go
-@@ -0,0 +1,46 @@
+@@ -0,0 +1,50 @@
 +package plugin
 +
 +import (
@@ -49,6 +49,9 @@ index 0000000..f714f3f
 +	}
 +
 +	path := jsonData.UnixSocket
++	// A unix socket bypasses network proxies. Clear ProxyOptions so the SDK
++	// does not install a secure SOCKS dialer after ConfigureTransport.
++	opts.ProxyOptions = nil
 +	prev := opts.ConfigureTransport
 +	opts.ConfigureTransport = func(o httpclient.Options, t *http.Transport) {
 +		if prev != nil {
@@ -57,6 +60,7 @@ index 0000000..f714f3f
 +		dialer := &net.Dialer{}
 +		if o.Timeouts != nil {
 +			dialer.Timeout = o.Timeouts.DialTimeout
++			dialer.KeepAlive = o.Timeouts.KeepAlive
 +		}
 +		t.Proxy = nil
 +		t.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
