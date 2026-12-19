@@ -8,6 +8,7 @@
     ../services/vmagent.nix
     ../services/incus.nix
     ../services/niks3.nix
+    ../services/nginx.nix
   ];
 
   # Host identity.
@@ -67,28 +68,9 @@
     ];
   };
 
-  # Enable certs with ACME for services behind nginx.
-  security.acme = {
-    acceptTerms = true;
-    defaults.email = "infra@usertam.dev";
-  };
-
-  # Configure nginx settings.
+  # Configure nginx virtual hosts.
   services.nginx = {
-    recommendedOptimisation = true;
-    recommendedTlsSettings = true;
-    recommendedProxySettings = true;
-
     virtualHosts = {
-      # Refuse clients that name none of the virtual hosts. Their TLS
-      # handshake is rejected without a certificate, and plain HTTP closed
-      # without a reply.
-      "_" = {
-        default = true;
-        rejectSSL = true;
-        locations."/".return = 444;
-      };
-
       # Expose ingestion, but keep query and admin APIs off the network.
       "metrics.usertam.dev" = {
         enableACME = true;
@@ -115,7 +97,9 @@
       "mcp.grafana.usertam.dev" = {
         enableACME = true;
         forceSSL = true;
-        locations."/".proxyPass = "http://unix:/run/mcp-grafana/mcp-grafana.sock";
+        locations."/" = {
+          proxyPass = "http://unix:/run/mcp-grafana/mcp-grafana.sock";
+        };
       };
     };
 

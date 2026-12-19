@@ -7,6 +7,7 @@
     ../services/vmagent.nix
     ../services/tailscale.nix
     ../services/tailscale-relay.nix
+    ../services/nginx.nix
   ];
 
   # Host identity.

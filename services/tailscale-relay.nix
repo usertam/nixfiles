@@ -42,10 +42,6 @@
 
   # Enable ACME for derper.
   services.nginx.virtualHosts."derp.usertam.dev".enableACME = true;
-  security.acme = {
-    acceptTerms = true;
-    defaults.email = "infra@usertam.dev";
-  };
 
   # Enable coturn server; replacing tailscale's built-in one.
   services.coturn = {
