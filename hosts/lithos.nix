@@ -6,6 +6,7 @@
     "${modulesPath}/virtualisation/disk-image.nix"
     ./common/nixos.nix
     ../services/prometheus.nix
+    ../services/smartctl.nix
     ../services/vmagent.nix
   ];
 
