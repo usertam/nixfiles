@@ -484,7 +484,7 @@
     let
       vpn-policy-routing = pkgs.writeShellApplication {
         name = "vpn-policy-routing";
-        runtimeInputs = with pkgs; [ iproute2 nftables dig gnugrep ];
+        runtimeInputs = with pkgs; [ iproute2 nftables dig gnugrep iputils ];
         text = ''
           trap 'exit 0' TERM INT
           while true; do
@@ -503,6 +503,12 @@
 
             ip rule list | grep -q "fwmark 0x64" || \
                 ip rule add fwmark 0x64 table 100 priority 100
+
+            # Update link state; set to up if it pings, else set to down.
+            ip link set wg0 up
+            ping -I wg0 -c 1 1.1.1.1 >/dev/null || ip link set wg0 down
+            ip link set wg1 up
+            ping -I wg1 -c 1 1.1.1.1 >/dev/null || ip link set wg1 down
 
             DOMAINS=(
                 claude.ai
