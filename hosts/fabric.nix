@@ -515,6 +515,17 @@
                 www.tiktok.com
             )
 
+            # Ad hoc domains: one per line in the state directory file,
+            # with optional # comments and whitespace ignored.
+            AD_HOC_DOMAINS_FILE="''${STATE_DIRECTORY:-/var/lib/vpn-policy-routing}/domains"
+            if [[ -r "$AD_HOC_DOMAINS_FILE" ]]; then
+                while IFS= read -r line || [[ -n "$line" ]]; do
+                    line="''${line%%#*}"
+                    line="''${line//[[:space:]]/}"
+                    [[ -n "$line" ]] && DOMAINS+=("$line")
+                done < "$AD_HOC_DOMAINS_FILE"
+            fi
+
             mapfile -t IPS < <(
                 for D in "''${DOMAINS[@]}"; do dig +short A "$D"; done \
                 | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' \
@@ -563,6 +574,7 @@
         ExecStart = lib.getExe vpn-policy-routing;
         Restart = "always";
         RestartSec = "10s";
+        StateDirectory = "vpn-policy-routing";
       };
     };
 
