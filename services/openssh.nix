@@ -17,6 +17,13 @@
       settings = {
         PasswordAuthentication = false;
         KbdInteractiveAuthentication = false;
+        # Restrict SSH transport to post-quantum hybrid key exchange.
+        KexAlgorithms = [
+          "mlkem768x25519-sha256"
+          "mlkem768nistp256-sha256"
+          "sntrup761x25519-sha512"
+          "sntrup761x25519-sha512@openssh.com"
+        ];
       };
     }
     // lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {
