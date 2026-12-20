@@ -17,6 +17,8 @@
       settings = {
         PasswordAuthentication = false;
         KbdInteractiveAuthentication = false;
+        # PAM's pam_lastlog2 prints the last-login line; avoid a duplicate.
+        PrintLastLog = false;
         # Restrict SSH transport to post-quantum hybrid key exchange.
         KexAlgorithms = [
           "mlkem768x25519-sha256"
