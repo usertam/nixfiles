@@ -18,19 +18,20 @@
   # Remove the out-of-tree ENA driver.
   boot.extraModulePackages = lib.mkOverride 90 [ ];
 
-  # Override the default filesystems.
+  # Lightsail x86_64 boots legacy BIOS from a Nitro NVMe disk.
+  boot.loader.grub.device = lib.mkForce "/dev/nvme0n1";
+
+  # nixos-infect on Lightsail labels the root filesystem "nixos".
   fileSystems = {
     "/" = {
-      device = "/dev/disk/by-label/NIXOS";
+      device = "/dev/disk/by-label/nixos";
       fsType = "ext4";
       autoResize = true;
     };
-    "/boot" = {
-      device = "/dev/disk/by-label/BOOT";
-      fsType = "vfat";
-      options = [ "fmask=0077" "dmask=0077" ];
-    };
   };
+
+  # Lightsail has no IAM instance profile for the SSM agent.
+  services.amazon-ssm-agent.enable = lib.mkForce false;
 
   # Low-latency network tuning.
   boot.kernel.sysctl = {
