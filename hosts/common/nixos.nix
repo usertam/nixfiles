@@ -7,6 +7,7 @@
     ../../programs/nix.nix
     ../../programs/shell.nix
     ../../services/openssh.nix
+    ../../services/reaction.nix
     ../../services/rsyncd.nix
     ../../services/tailscale.nix
     ../../services/upgrade.nix
