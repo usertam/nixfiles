@@ -486,63 +486,69 @@
         name = "vpn-policy-routing";
         runtimeInputs = with pkgs; [ iproute2 nftables dig gnugrep ];
         text = ''
-          ip link show wg0 >/dev/null 2>&1 || \
-              ip link add wg0 type wireguard
-          ip link show wg1 >/dev/null 2>&1 || \
-              ip link add wg1 type wireguard
+          trap 'exit 0' TERM INT
+          while true; do
+            ip link show wg0 >/dev/null 2>&1 || \
+                ip link add wg0 type wireguard
+            ip link show wg1 >/dev/null 2>&1 || \
+                ip link add wg1 type wireguard
 
-          ip route show table 100 | grep -q "^default" || \
-              ip route add default table 100 \
-                  nexthop dev wg0 weight 1 \
-                  nexthop dev wg1 weight 1
+            ip route show table 100 | grep -q "^default" || \
+                ip route add default table 100 \
+                    nexthop dev wg0 weight 1 \
+                    nexthop dev wg1 weight 1
 
-          ip route show table 100 | grep -q "blackhole" || \
-              ip route add blackhole default metric 100 table 100
+            ip route show table 100 | grep -q "blackhole" || \
+                ip route add blackhole default metric 100 table 100
 
-          ip rule list | grep -q "fwmark 0x64" || \
-              ip rule add fwmark 0x64 table 100 priority 100
+            ip rule list | grep -q "fwmark 0x64" || \
+                ip rule add fwmark 0x64 table 100 priority 100
 
-          DOMAINS=(
-              claude.ai
-              anthropic.com
-              chatgpt.com
-              openai.com
-              auth.openai.com
-              tiktok.com
-              www.tiktok.com
-          )
+            DOMAINS=(
+                claude.ai
+                anthropic.com
+                chatgpt.com
+                openai.com
+                auth.openai.com
+                tiktok.com
+                www.tiktok.com
+            )
 
-          mapfile -t IPS < <(
-              for D in "''${DOMAINS[@]}"; do dig +short A "$D"; done \
-              | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' \
-              | sort -u -t. -k1,1n -k2,2n -k3,3n -k4,4n
-          )
+            mapfile -t IPS < <(
+                for D in "''${DOMAINS[@]}"; do dig +short A "$D"; done \
+                | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' \
+                | sort -u -t. -k1,1n -k2,2n -k3,3n -k4,4n
+            )
 
-          if (( ''${#IPS[@]} == 0 )); then
-              echo "no IPs resolved, skipping nft rules" >&2
-              exit 1
-          fi
+            if (( ''${#IPS[@]} == 0 )); then
+                echo "no IPs resolved, retrying in 30s" >&2
+                sleep 30
+                continue
+            fi
 
-          SET="$(IFS=', '; echo "''${IPS[*]}")"
+            SET="$(IFS=', '; echo "''${IPS[*]}")"
 
-          nft add set inet filter vpn_targets '{ type ipv4_addr; flags interval; }'
-          nft -a list chain inet filter mangle_prerouting 2>/dev/null | grep -q "vpn-policy-routing" \
-              || nft add rule inet filter mangle_prerouting \
-                  ip daddr @vpn_targets meta mark set 0x64 comment "vpn-policy-routing"
+            nft add set inet filter vpn_targets '{ type ipv4_addr; flags interval; }'
+            nft -a list chain inet filter mangle_prerouting 2>/dev/null | grep -q "vpn-policy-routing" \
+                || nft add rule inet filter mangle_prerouting \
+                    ip daddr @vpn_targets meta mark set 0x64 comment "vpn-policy-routing"
 
-          # Atomically refresh the vpn_targets set.
-          printf 'flush set inet filter vpn_targets\nadd element inet filter vpn_targets { %s }\n' "$SET" | nft -f -
-          echo "vpn_targets updated: { $SET }"
+            # Atomically refresh the vpn_targets set.
+            printf 'flush set inet filter vpn_targets\nadd element inet filter vpn_targets { %s }\n' "$SET" | nft -f -
+            echo "vpn_targets updated: { $SET }"
 
-          if ! nft -a list chain inet filter forward 2>/dev/null | grep -q "vpn-policy-routing-fwd"; then
-              nft insert rule inet filter forward \
-                  meta mark 0x64 oifname "{ wg0, wg1 }" accept comment "vpn-policy-routing-fwd"
-          fi
+            if ! nft -a list chain inet filter forward 2>/dev/null | grep -q "vpn-policy-routing-fwd"; then
+                nft insert rule inet filter forward \
+                    meta mark 0x64 oifname "{ wg0, wg1 }" accept comment "vpn-policy-routing-fwd"
+            fi
 
-          if ! nft -a list chain ip nat srcnat 2>/dev/null | grep -q "vpn-policy-routing-nat"; then
-              nft insert rule ip nat srcnat \
-                  oifname "{ wg0, wg1 }" masquerade comment "vpn-policy-routing-nat"
-          fi
+            if ! nft -a list chain ip nat srcnat 2>/dev/null | grep -q "vpn-policy-routing-nat"; then
+                nft insert rule ip nat srcnat \
+                    oifname "{ wg0, wg1 }" masquerade comment "vpn-policy-routing-nat"
+            fi
+
+            sleep 300
+          done
         '';
       };
     in
@@ -550,22 +556,17 @@
       description = "VPN policy routing for selected domains";
       after = [ "network-online.target" ];
       wants = [ "network-online.target" ];
+      wantedBy = [ "multi-user.target" ];
       serviceConfig = {
-        Type = "oneshot";
+        Type = "simple";
         ExecStart = lib.getExe vpn-policy-routing;
+        Restart = "always";
+        RestartSec = "10s";
       };
     };
 
-  systemd.timers.vpn-policy-routing = {
-    wantedBy = [ "timers.target" ];
-    timerConfig = {
-      OnBootSec = "0";
-      OnUnitActiveSec = "5min";
-    };
-  };
-
   # Reloading nftables flushes the whole ruleset, the rules above with it;
-  # reapply them right away instead of at the next timer tick.
+  # reapply them right away instead of waiting for the next refresh.
   systemd.services.nftables.serviceConfig.ExecReload = lib.mkAfter [
     "${pkgs.systemd}/bin/systemctl restart --no-block vpn-policy-routing.service"
   ];
