@@ -28,8 +28,8 @@
     systemd.services.tailscale-derper = let
       cfg = config.services.tailscale.derper;
       meshWith = [
-        "2406:da1e:dbf:a600:8752:a0ad:99bf:2aea"  # castor
-        "2406:da1e:dbf:a601:97b0:b008:c2e6:f604"  # pollux
+        "2406:da1e:0dbf:a600:8752:a0ad:99bf:2aea"  # castor
+        "2406:da1e:0fa5:d901:fb7a:057b:9513:79c9"  # pollux
       ];
       meshPSKFile = "/var/lib/tailscale-derper/mesh-psk";
     in {
