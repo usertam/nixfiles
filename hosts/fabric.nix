@@ -510,6 +510,7 @@
                 chatgpt.com
                 openai.com
                 auth.openai.com
+                openrouter.ai
                 tiktok.com
                 www.tiktok.com
             )
