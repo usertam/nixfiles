@@ -553,7 +553,6 @@
 
             # Atomically refresh the vpn_targets set.
             printf 'flush set inet filter vpn_targets\nadd element inet filter vpn_targets { %s }\n' "$SET" | nft -f -
-            echo "vpn_targets updated: { $SET }"
 
             if ! nft -a list chain inet filter forward 2>/dev/null | grep -q "vpn-policy-routing-fwd"; then
                 nft insert rule inet filter forward \
