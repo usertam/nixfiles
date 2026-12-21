@@ -85,7 +85,7 @@ jobs:
         curl -fsSL https://www.kernel.org/releases.json | jq -r '
           def version: .version | if test("^[0-9]+\\.[0-9]+(\\.[0-9]+)?(-rc[0-9]+)?$") then . else error("bad version: \(.)") end;
           (.releases[] | select(.moniker == "mainline") | version
-            | "mainline \(.) https://git.kernel.org/torvalds/t/linux-\(.).tar.gz --unpack"),
+            | "mainline \(.) https://kernel.googlesource.com/pub/scm/linux/kernel/git/torvalds/linux/+archive/refs/tags/v\(.).tar.gz --unpack"),
           ([.releases[] | select(.moniker == "stable") | version] | max_by(split(".") | map(tonumber))
             | "stable \(.) https://cdn.kernel.org/pub/linux/kernel/v\(split(".")[0]).x/linux-\(.).tar.xz")
         ' | while read -r key version url unpack; do
