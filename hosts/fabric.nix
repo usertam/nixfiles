@@ -10,16 +10,6 @@
     ../services/wg-quick.nix
   ];
 
-  # Teach unbound_exporter to serve on a systemd socket, like the other
-  # exporters.
-  nixpkgs.overlays = [
-    (final: prev: {
-      prometheus-unbound-exporter = prev.callPackage ../services/pkgs/unbound-exporter/package.nix {
-        inherit (prev) prometheus-unbound-exporter;
-      };
-    })
-  ];
-
   # Host identity.
   networking.hostName = lib.mkDefault "fabric";
 
@@ -419,6 +409,9 @@
     enable = true;
     # Patched to hold the rpz blocklists in less memory.
     package = pkgs.callPackage ../services/pkgs/unbound/package.nix { };
+    # Serve the control socket locally, so the exporter need not read the
+    # TLS control keys.
+    localControlSocketPath = "/run/unbound/unbound.ctl";
     settings = {
       server = {
         # respip module is required for rpz blocks to take effect.
@@ -457,7 +450,6 @@
         prefetch = true;
         prefetch-key = true;
       };
-      remote-control.control-enable = true;
       rpz = lib.forEach [ "ultimate" "tif-1" "tif-2" ] (list: {
         name = "rpz.hagezi-${list}";
         zonefile = "hagezi-${list}.zone";
@@ -473,9 +465,12 @@
     # The socket unit below takes over; keep this off the network.
     listenAddress = "127.0.0.1";
     extraFlags = [ "--web.systemd-socket" ];
-    # The exporter reads Unbound's control keys; use Unbound's own user
-    # rather than a dynamic one.
-    group = "unbound";
+    unbound = {
+      host = "unix:///run/unbound/unbound.ctl";
+      ca = null;
+      certificate = null;
+      key = null;
+    };
   };
 
   systemd.sockets.prometheus-unbound-exporter = {
@@ -489,11 +484,27 @@
   };
 
   # Started on its own, the service has no socket to serve on and fails.
-  systemd.services.prometheus-unbound-exporter = {
-    requires = [ "prometheus-unbound-exporter.socket" ];
-    after = [ "prometheus-unbound-exporter.socket" ];
-    serviceConfig.DynamicUser = lib.mkForce false;
-  };
+  systemd.services.prometheus-unbound-exporter =
+    let
+      cfg = config.services.prometheus.exporters.unbound;
+    in
+    {
+      requires = [ "prometheus-unbound-exporter.socket" ];
+      after = [ "prometheus-unbound-exporter.socket" ];
+      serviceConfig = {
+        # Reaches Unbound's control socket; both sockets are AF_UNIX.
+        RestrictAddressFamilies = lib.mkForce [ "AF_UNIX" ];
+        SupplementaryGroups = [ config.services.unbound.group ];
+        # The module has no package option; use the patched exporter.
+        ExecStart = lib.mkForce ''
+          ${lib.getExe (pkgs.callPackage ../services/pkgs/unbound-exporter/package.nix { })} \
+            --unbound.host "${cfg.unbound.host}" \
+            --web.listen-address ${cfg.listenAddress}:${toString cfg.port} \
+            --web.telemetry-path ${cfg.telemetryPath} \
+            ${toString cfg.extraFlags}
+        '';
+      };
+    };
 
   services.vmagent.prometheusConfig.scrape_configs = [
     {
