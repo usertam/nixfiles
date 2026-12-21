@@ -7,7 +7,7 @@
     ../../services/nix.nix
     ../../services/shell.nix
     ../../services/openssh.nix
-    ../../services/prometheus.nix
+    ../../services/prometheus-darwin.nix
     ../../services/tailscale.nix
     ../../services/vmagent-darwin.nix
   ];
