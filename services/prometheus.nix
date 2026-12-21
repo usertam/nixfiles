@@ -23,7 +23,7 @@
     ];
   };
 
-  # programs/nix.nix mkForces knownUsers/knownGroups empty to dodge a
+  # services/nix.nix mkForces knownUsers/knownGroups empty to dodge a
   # nix-darwin bug (nixbld entries declared unconditionally); match that
   # priority so the exporter user/group still get created and managed.
   users = lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {

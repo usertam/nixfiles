@@ -3,9 +3,9 @@
 {
   # Import common modules, for darwin.
   imports = [
-    ../../programs/common.nix
-    ../../programs/nix.nix
-    ../../programs/shell.nix
+    ../../services/common.nix
+    ../../services/nix.nix
+    ../../services/shell.nix
     ../../services/openssh.nix
     ../../services/prometheus.nix
     ../../services/tailscale.nix
