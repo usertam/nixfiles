@@ -1,7 +1,7 @@
 {
     "mainline": {
-        "version": "7.4-rc7",
-        "hash": "sha256-m++f7QGJ6zVvYhSEDHlhMykjsPVdGPC/Gbrig4JHxlk="
+        "version": "7.4",
+        "hash": "sha256-pQpattmS9VmO3ZIQUFn66az8GSmB4IvYhTTCFn6SUmo="
     },
     "stable": {
         "version": "7.3.10",
