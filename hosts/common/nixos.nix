@@ -117,10 +117,12 @@
           };
         };
 
-      # Fetch as upstream mainline.nix does, so sources share nixpkgs store paths.
+      # Fetch from kernel.org's gitiles mirror; its archives have no top-level
+      # directory. The torvalds/t snapshot for 7.4 was served empty.
       linux_mainline = overrideKernel pkgs.linux_testing mainline (
         pkgs.fetchzip {
-          url = "https://git.kernel.org/torvalds/t/linux-${mainline.version}.tar.gz";
+          url = "https://kernel.googlesource.com/pub/scm/linux/kernel/git/torvalds/linux/+archive/refs/tags/v${mainline.version}.tar.gz";
+          stripRoot = false;
           inherit (mainline) hash;
         }
       );
