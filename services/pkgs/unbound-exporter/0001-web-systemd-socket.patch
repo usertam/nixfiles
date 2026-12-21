@@ -1,0 +1,98 @@
+diff --git a/main.go b/main.go
+index 56fc167..89faf2b 100644
+--- a/main.go
++++ b/main.go
+@@ -28,6 +28,7 @@ func main() {
+ 
+ 	var (
+ 		listenAddress = flag.String("web.listen-address", ":9167", "Address to listen on for web interface and telemetry.")
++		systemdSocket = flag.Bool("web.systemd-socket", false, "Use systemd socket activation listeners instead of port listeners.")
+ 		metricsPath   = flag.String("web.telemetry-path", "/metrics", "Path under which to expose metrics.")
+ 		healthPath    = flag.String("web.health-path", "/_healthz", "Path under which to expose healthcheck.")
+ 		unboundHost   = flag.String("unbound.host", "tcp://localhost:8953", "Unix or TCP address of Unbound control socket.")
+@@ -44,8 +45,13 @@ func main() {
+ 		os.Exit(1)
+ 	}
+ 
+-	log.Info("Starting server", "address", *listenAddress)
+-	err = metrics.NewMetricServer(*listenAddress, *metricsPath, *healthPath, exp)
++	if *systemdSocket {
++		log.Info("Listening on systemd activated listeners instead of port listeners.")
++		err = metrics.NewSystemdMetricServer(*metricsPath, *healthPath, exp)
++	} else {
++		log.Info("Starting server", "address", *listenAddress)
++		err = metrics.NewMetricServer(*listenAddress, *metricsPath, *healthPath, exp)
++	}
+ 	if err != nil {
+ 		log.Error("Listen failed", "err", err.Error())
+ 		os.Exit(1)
+diff --git a/metrics/metrics_server.go b/metrics/metrics_server.go
+index d17e02f..b35a6f4 100644
+--- a/metrics/metrics_server.go
++++ b/metrics/metrics_server.go
+@@ -2,8 +2,12 @@ package metrics
+ 
+ import (
+ 	"bytes"
++	"fmt"
+ 	"html/template"
++	"net"
+ 	"net/http"
++	"os"
++	"strconv"
+ 
+ 	"github.com/prometheus/client_golang/prometheus"
+ 	"github.com/prometheus/client_golang/prometheus/collectors/version"
+@@ -42,8 +46,7 @@ func homePageText(metricsPath, healthPath string) []byte {
+ 	return out.Bytes()
+ }
+ 
+-// NewMetricServer starts the http server on listenAddress
+-func NewMetricServer(listenAddress, metricsPath, healthPath string, exp *exporter.UnboundExporter) error {
++func newHandler(metricsPath, healthPath string, exp *exporter.UnboundExporter) http.Handler {
+ 	prometheus.MustRegister(exp)
+ 	prometheus.MustRegister(version.NewCollector("unbound_exporter"))
+ 
+@@ -66,5 +69,41 @@ func NewMetricServer(listenAddress, metricsPath, healthPath string, exp *exporte
+ 		_, _ = w.Write(renderedHomePage)
+ 	})
+ 
+-	return http.ListenAndServe(listenAddress, mux)
++	return mux
++}
++
++// NewMetricServer starts the http server on listenAddress
++func NewMetricServer(listenAddress, metricsPath, healthPath string, exp *exporter.UnboundExporter) error {
++	return http.ListenAndServe(listenAddress, newHandler(metricsPath, healthPath, exp))
++}
++
++// NewSystemdMetricServer starts the http server on the socket activation
++// listener passed by systemd.
++func NewSystemdMetricServer(metricsPath, healthPath string, exp *exporter.UnboundExporter) error {
++	listener, err := systemdListener()
++	if err != nil {
++		return err
++	}
++	return http.Serve(listener, newHandler(metricsPath, healthPath, exp))
++}
++
++func systemdListener() (net.Listener, error) {
++	pid, err := strconv.Atoi(os.Getenv("LISTEN_PID"))
++	if err != nil || pid != os.Getpid() {
++		return nil, fmt.Errorf("no socket activation file descriptors for this process")
++	}
++	fds, err := strconv.Atoi(os.Getenv("LISTEN_FDS"))
++	if err != nil || fds < 1 {
++		return nil, fmt.Errorf("no socket activation file descriptors found")
++	}
++	file := os.NewFile(uintptr(3), "systemd-socket")
++	if file == nil {
++		return nil, fmt.Errorf("no socket activation file descriptors found")
++	}
++	listener, err := net.FileListener(file)
++	_ = file.Close()
++	if err != nil {
++		return nil, fmt.Errorf("use systemd socket activation listener: %w", err)
++	}
++	return listener, nil
+ }

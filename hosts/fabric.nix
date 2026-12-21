@@ -10,6 +10,16 @@
     ../services/wg-quick.nix
   ];
 
+  # Teach unbound_exporter to serve on a systemd socket, like the other
+  # exporters.
+  nixpkgs.overlays = [
+    (final: prev: {
+      prometheus-unbound-exporter = prev.callPackage ../services/pkgs/unbound-exporter/package.nix {
+        inherit (prev) prometheus-unbound-exporter;
+      };
+    })
+  ];
+
   # Host identity.
   networking.hostName = lib.mkDefault "fabric";
 
@@ -456,6 +466,59 @@
       });
     };
   };
+
+  # Unbound metrics, served only on a socket for vmagent.
+  services.prometheus.exporters.unbound = {
+    enable = true;
+    # The socket unit below takes over; keep this off the network.
+    listenAddress = "127.0.0.1";
+    extraFlags = [ "--web.systemd-socket" ];
+    # The exporter reads Unbound's control keys; use Unbound's own user
+    # rather than a dynamic one.
+    group = "unbound";
+  };
+
+  systemd.sockets.prometheus-unbound-exporter = {
+    wantedBy = [ "sockets.target" ];
+    socketConfig = {
+      ListenStream = "/run/prometheus-unbound-exporter.sock";
+      # vmagent is in the node exporter's group already.
+      SocketGroup = config.services.prometheus.exporters.node.group;
+      SocketMode = "0660";
+    };
+  };
+
+  # Started on its own, the service has no socket to serve on and fails.
+  systemd.services.prometheus-unbound-exporter = {
+    requires = [ "prometheus-unbound-exporter.socket" ];
+    after = [ "prometheus-unbound-exporter.socket" ];
+    serviceConfig.DynamicUser = lib.mkForce false;
+  };
+
+  services.vmagent.prometheusConfig.scrape_configs = [
+    {
+      job_name = "unbound";
+      static_configs = [
+        {
+          # Scraped through the socket; the target only names the URL.
+          targets = [ "unbound-exporter" ];
+          labels = {
+            instance = config.networking.hostName;
+            __unix_socket__ =
+              config.systemd.sockets.prometheus-unbound-exporter.socketConfig.ListenStream;
+          };
+        }
+      ];
+      metric_relabel_configs = [
+        # Drop internal Go runtime and promhttp series.
+        {
+          source_labels = [ "__name__" ];
+          regex = "(go|promhttp)_.*";
+          action = "drop";
+        }
+      ];
+    }
+  ];
 
   # NAT-PMP and PCP. Any lan0 or vnet0 host may map unprivileged ports, but the
   # firewall keeps port 5351 closed; clients are let in at runtime, e.g.
