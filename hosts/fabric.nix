@@ -567,22 +567,23 @@
             ip link show wg1 >/dev/null 2>&1 || \
                 ip link add wg1 type wireguard
 
-            ip route show table 100 | grep -q "^default" || \
-                ip route add default table 100 \
-                    nexthop dev wg0 weight 1 \
-                    nexthop dev wg1 weight 1
-
             ip route show table 100 | grep -q "blackhole" || \
                 ip route add blackhole default metric 100 table 100
 
             ip rule list | grep -q "fwmark 0x64" || \
                 ip rule add fwmark 0x64 table 100 priority 100
 
-            # Update link state; set to up if it pings, else set to down.
-            ip link set wg0 up
-            ping -I wg0 -c 1 1.1.1.1 >/dev/null || ip link set wg0 down
-            ip link set wg1 up
-            ping -I wg1 -c 1 1.1.1.1 >/dev/null || ip link set wg1 down
+            NEXTHOPS=()
+            ping -I wg0 -c 1 1.1.1.1 >/dev/null \
+                && NEXTHOPS+=(nexthop dev wg0 weight 1)
+            ping -I wg1 -c 1 1.1.1.1 >/dev/null \
+                && NEXTHOPS+=(nexthop dev wg1 weight 1)
+
+            if (( ''${#NEXTHOPS[@]} > 0 )); then
+                ip route replace default table 100 "''${NEXTHOPS[@]}"
+            else
+                ip route del default table 100 2>/dev/null || true
+            fi
 
             DOMAINS=(
                 claude.ai
