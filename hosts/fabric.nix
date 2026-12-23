@@ -645,7 +645,7 @@
     in
     {
       description = "VPN policy routing for selected domains";
-      after = [ "network-online.target" ];
+      after = [ "network-online.target" "wg-quick@wg0.service" "wg-quick@wg1.service" ];
       wants = [ "network-online.target" ];
       wantedBy = [ "multi-user.target" ];
       serviceConfig = {
