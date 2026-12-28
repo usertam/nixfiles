@@ -18,15 +18,7 @@
   boot.loader.systemd-boot.enable = true;
   boot.loader.efi.canTouchEfiVariables = true;
   boot.kernelParams = [ "console=tty0" "console=ttyS0" ];
-
-  boot.kernelModules = [
-    "kvm-amd"
-  ];
-
-  # Enable hugepages for postgresql, 512 * 2MiB = 1GiB total.
-  boot.kernel.sysctl = {
-    "vm.nr_hugepages" = 512;
-  };
+  boot.kernelModules = [ "kvm-amd" ];
 
   # Enable microcode updates.
   hardware.cpu.amd.updateMicrocode = true;
