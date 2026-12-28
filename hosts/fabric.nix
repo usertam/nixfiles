@@ -24,10 +24,6 @@
   # Needed at boot to set nf_conntrack_max.
   boot.kernelModules = [ "nf_conntrack" ];
 
-  boot.initrd.availableKernelModules = [
-    "virtio_pci" "virtio_scsi" "virtio_blk" "virtio_net"
-  ];
-
   boot.kernel.sysctl = {
     "net.ipv4.ip_forward" = 1;
     "net.ipv6.conf.all.forwarding" = 1;

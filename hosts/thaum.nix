@@ -19,10 +19,6 @@
   boot.loader.efi.canTouchEfiVariables = true;
   boot.kernelParams = [ "console=tty0" "console=ttyS0" ];
 
-  # KVM guest on an AMD EPYC host.
-  boot.initrd.availableKernelModules = [
-    "virtio_pci" "virtio_scsi" "virtio_blk" "virtio_net"
-  ];
   boot.kernelModules = [
     "kvm-amd"
   ];

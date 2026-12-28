@@ -21,10 +21,6 @@
   boot.loader.efi.canTouchEfiVariables = true;
   boot.kernelParams = [ "console=tty0" "console=ttyS0" ];
 
-  boot.initrd.availableKernelModules = [
-    "virtio_pci" "virtio_scsi" "virtio_blk" "virtio_net"
-  ];
-
   # Enable ZFS support.
   boot.supportedFilesystems.zfs = true;
   boot.zfs.extraPools = [ "tank" ];
